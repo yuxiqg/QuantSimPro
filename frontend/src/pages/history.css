@@ -1,0 +1,160 @@
+.replay {
+  color: var(--text-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.replay h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.rp-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 20px;
+  min-width: 0;
+  box-shadow: var(--shadow-popover);
+}
+.rp-muted {
+  color: var(--text-secondary);
+  font-weight: 400;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.rp-error {
+  padding: 6px 10px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.rp-panel input,
+.rp-panel button,
+.rp-error button {
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12.5px;
+}
+.rp-panel input {
+  width: 100%;
+  height: 36px;
+  outline: none;
+}
+.dark .rp-panel input {
+  color-scheme: dark;
+}
+.rp-panel input:focus,
+.rp-panel button:focus-visible {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-soft);
+}
+.rp-panel button,
+.rp-error button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 130ms ease;
+  white-space: nowrap;
+}
+.rp-panel button:hover:not(:disabled),
+.rp-panel button[aria-pressed='true'] {
+  border-color: var(--amber-border);
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+.rp-panel button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.rp-panel button.rp-primary,
+.rp-panel button.rp-primary:hover:not(:disabled) {
+  font-weight: 700;
+  background: var(--amber);
+  border-color: transparent;
+  color: #090d14;
+  min-height: 36px;
+}
+.rp-panel button.rp-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.rp-panel button.rp-save {
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+  white-space: normal;
+  padding: 11px 13px;
+  background: var(--bg-elevated);
+}
+.rp-row {
+  display: flex;
+  gap: 6px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+.rp-row button {
+  flex: 1;
+  border-color: transparent;
+  background: transparent;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* 32px Time Machine bar aligned pixel-for-pixel with MarketTickerBar */
+.rp-clock {
+  background: linear-gradient(90deg, var(--amber-soft) 0%, var(--bg-canvas) 45%, var(--amber-soft) 100%);
+  border-bottom: 1px solid var(--amber-border);
+  font-size: 11px;
+}
+.rp-clock button,
+.rp-clock select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  padding: 0 8px;
+  color: var(--text-primary);
+  height: 22px;
+  line-height: 1;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: all 130ms ease;
+}
+.rp-clock button.rp-step-primary {
+  background: var(--amber);
+  border-color: transparent;
+  color: #090d14;
+  font-weight: 700;
+}
+.rp-clock button.rp-step-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  color: #090d14;
+}
+.rp-clock button:hover:not(:disabled),
+.rp-clock select:hover {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.rp-clock button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rp-clock option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}

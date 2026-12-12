@@ -1,0 +1,10 @@
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+SQLAlchemy[asyncio]>=2.0,<3
+aiosqlite>=0.20,<1
+httpx>=0.27,<1
+websockets>=14,<18
+PyJWT>=2.9,<3
+tzdata
+exchange-calendars>=4.13,<5
+pywebview==6.2.1; sys_platform == "win32"

@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    /* Institutional Daylight (Light Theme) */
+    --bg-canvas: #eff2f6;
+    --bg-shell: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f6f8fb;
+    --bg-subtle: #eef2f8;
+    --bg-input: #f2f5fa;
+    --border-subtle: rgba(15, 23, 42, 0.085);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text-primary: #0b1220;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --accent-ring: rgba(37, 99, 235, 0.24);
+
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.11);
+    --amber-border: rgba(217, 119, 6, 0.30);
+
+    /* 默认中文习惯：红涨绿跌 */
+    --color-up: #e11d48;
+    --color-up-soft: rgba(225, 29, 72, 0.10);
+    --color-up-bg: rgba(225, 29, 72, 0.16);
+    --color-down: #059669;
+    --color-down-soft: rgba(5, 150, 105, 0.10);
+    --color-down-bg: rgba(5, 150, 105, 0.16);
+
+    --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.12);
+  }
+
+  .dark {
+    /* Obsidian Precision (Dark Theme) */
+    --bg-canvas: #06080c;
+    --bg-shell: #0b0f16;
+    --bg-surface: #0e131c;
+    --bg-elevated: #131a26;
+    --bg-subtle: #192232;
+    --bg-input: #0a0e15;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.13);
+    --text-primary: #edf2f8;
+    --text-secondary: #9baac0;
+    --text-muted: #64748b;
+
+    --accent: #3b82f6;
+    --accent-hover: #60a5fa;
+    --accent-soft: rgba(59, 130, 246, 0.14);
+    --accent-ring: rgba(59, 130, 246, 0.28);
+
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.13);
+    --amber-border: rgba(245, 158, 11, 0.34);
+
+    --color-up: #f04458;
+    --color-up-soft: rgba(240, 68, 88, 0.13);
+    --color-up-bg: rgba(240, 68, 88, 0.22);
+    --color-down: #00c48c;
+    --color-down-soft: rgba(0, 196, 140, 0.13);
+    --color-down-bg: rgba(0, 196, 140, 0.22);
+
+    --shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.60);
+  }
+
+  /* 国际习惯：绿涨红跌 */
+  [data-color-scheme="intl"] {
+    --color-up: #059669;
+    --color-up-soft: rgba(5, 150, 105, 0.10);
+    --color-up-bg: rgba(5, 150, 105, 0.16);
+    --color-down: #e11d48;
+    --color-down-soft: rgba(225, 29, 72, 0.10);
+    --color-down-bg: rgba(225, 29, 72, 0.16);
+  }
+
+  .dark[data-color-scheme="intl"] {
+    --color-up: #00c48c;
+    --color-up-soft: rgba(0, 196, 140, 0.13);
+    --color-up-bg: rgba(0, 196, 140, 0.22);
+    --color-down: #f04458;
+    --color-down-soft: rgba(240, 68, 88, 0.13);
+    --color-down-bg: rgba(240, 68, 88, 0.22);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.text-up {
+  color: var(--color-up);
+}
+.text-down {
+  color: var(--color-down);
+}
+.bg-up-soft {
+  background-color: var(--color-up-soft);
+}
+.bg-down-soft {
+  background-color: var(--color-down-soft);
+}
+.bg-up-solid {
+  background-color: var(--color-up);
+}
+.bg-down-solid {
+  background-color: var(--color-down);
+}
+
+@keyframes flashUp {
+  0% {
+    background-color: var(--color-up-bg);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes flashDown {
+  0% {
+    background-color: var(--color-down-bg);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.flash-up {
+  animation: flashUp 0.65s ease-out;
+}
+
+.flash-down {
+  animation: flashDown 0.65s ease-out;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 精密终端滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
