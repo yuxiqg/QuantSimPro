@@ -4,7 +4,7 @@ import { CandlestickChart } from '../components/CandlestickChart';
 import { OrderBookPanel } from '../components/OrderBookPanel';
 import { OrderTicket } from '../components/OrderTicket';
 import { useTerminalStore } from '../store/terminalView';
-import type { MarketType, StockQuote } from '../types/domain';
+import type { StockQuote } from '../types/domain';
 import {
   formatCompactVolume,
   formatDateTimeShort,
@@ -19,6 +19,10 @@ import {
 
 export function TradePage() {
   const {
+    activeMarket,
+    marketCatalogTotal,
+    marketCatalogLoading,
+    loadMoreMarketQuotes,
     quotes,
     directory,
     historyMode,
@@ -35,13 +39,22 @@ export function TradePage() {
     mergeQuotes,
   } = useTerminalStore();
 
-  const [listFilter, setListFilter] = useState<'WATCH' | 'ALL' | MarketType>('ALL');
+  const [listFilter, setListFilter] = useState<'WATCH' | 'ALL' | 'GAINERS' | 'ACTIVE'>('ALL');
   const [quickFilterText, setQuickFilterText] = useState('');
   const [remoteMatches, setRemoteMatches] = useState<StockQuote[] | null>(null);
   const [remoteSearching, setRemoteSearching] = useState(false);
   const [bottomTab, setBottomTab] = useState<'positions' | 'pending' | 'trades'>('positions');
 
-  // 左侧筛选框输入关键词时联动全市场搜索（不再局限本地列表）
+  const marketMeta = MARKET_META[activeMarket];
+
+  // 切换市场时清空左侧搜索框，防止跨市场残留搜索结果
+  useEffect(() => {
+    setQuickFilterText('');
+    setRemoteMatches(null);
+    setRemoteSearching(false);
+  }, [activeMarket]);
+
+  // 左侧筛选框输入关键词时仅搜索当前市场
   useEffect(() => {
     const trimmed = quickFilterText.trim();
     if (!trimmed || listFilter === 'WATCH') {
@@ -53,11 +66,12 @@ export function TradePage() {
     setRemoteSearching(true);
     const timer = window.setTimeout(() => {
       directory
-        .searchStocks(trimmed, listFilter === 'ALL' ? 'ALL' : listFilter)
+        .searchStocks(trimmed, activeMarket)
         .then((list) => {
           if (cancelled) return;
-          setRemoteMatches(list);
-          mergeQuotes(list);
+          const scoped = list.filter((item) => item.market === activeMarket);
+          setRemoteMatches(scoped);
+          mergeQuotes(scoped);
         })
         .catch(() => {
           if (!cancelled) setRemoteMatches(null);
@@ -70,35 +84,47 @@ export function TradePage() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [quickFilterText, listFilter, mergeQuotes, directory]);
+  }, [quickFilterText, listFilter, activeMarket, mergeQuotes, directory]);
 
-  const activeQuote = quotes[activeSymbol];
+  const activeQuote =
+    quotes[activeSymbol]?.market === activeMarket
+      ? quotes[activeSymbol]
+      : quotes[quoteOrder.find((sym) => quotes[sym]?.market === activeMarket) ?? ''];
 
-  const localSidebarSymbols = quoteOrder.filter((sym) => {
-    const q = quotes[sym];
-    if (!q) return false;
-    if (listFilter === 'WATCH' && !watchlist.includes(sym)) return false;
-    if (listFilter !== 'WATCH' && listFilter !== 'ALL' && q.market !== listFilter) return false;
-    if (quickFilterText.trim()) {
-      const kw = quickFilterText.trim().toLowerCase();
-      return (
-        q.symbol.toLowerCase().includes(kw) ||
-        q.name.toLowerCase().includes(kw) ||
-        q.enName.toLowerCase().includes(kw)
-      );
-    }
-    return true;
-  });
+  const localSidebarSymbols = quoteOrder
+    .filter((sym) => {
+      const q = quotes[sym];
+      if (!q || q.market !== activeMarket) return false;
+      if (listFilter === 'WATCH' && !watchlist.includes(sym)) return false;
+      if (quickFilterText.trim()) {
+        const kw = quickFilterText.trim().toLowerCase();
+        return (
+          q.symbol.toLowerCase().includes(kw) ||
+          q.name.toLowerCase().includes(kw) ||
+          q.enName.toLowerCase().includes(kw)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (listFilter === 'GAINERS') {
+        return (quotes[b]?.changePercent ?? 0) - (quotes[a]?.changePercent ?? 0);
+      }
+      if (listFilter === 'ACTIVE') {
+        return (quotes[b]?.turnover ?? 0) - (quotes[a]?.turnover ?? 0);
+      }
+      return 0;
+    });
 
   const sidebarSymbols =
     remoteMatches !== null && quickFilterText.trim()
-      ? remoteMatches.map((item) => item.symbol).filter((sym) => Boolean(quotes[sym]))
+      ? remoteMatches.map((item) => item.symbol).filter((sym) => quotes[sym]?.market === activeMarket)
       : localSidebarSymbols;
 
   if (!activeQuote) {
     return (
       <div className="p-8 text-center text-sm text-[var(--text-muted)]">
-        {historyMode ? '正在加载历史行情…' : '正在加载实时行情终端...'}
+        {historyMode ? `正在加载${marketMeta.label}历史行情…` : `正在加载${marketMeta.label}实时行情终端...`}
       </div>
     );
   }
@@ -107,7 +133,9 @@ export function TradePage() {
   const activeMeta = MARKET_META[activeQuote.market];
   const statusMeta = STATUS_META[activeQuote.status];
   const isWatched = watchlist.includes(activeQuote.symbol);
-  const pendingOrders = orders.filter((o) => o.status === 'PENDING');
+  const marketPositions = positions.filter((p) => p.market === activeMarket);
+  const pendingOrders = orders.filter((o) => o.status === 'PENDING' && o.market === activeMarket);
+  const marketTrades = trades.filter((t) => t.market === activeMarket);
   const isHistory = Boolean(historyMode);
 
   return (
@@ -120,9 +148,8 @@ export function TradePage() {
               [
                 { id: 'WATCH', label: '自选' },
                 { id: 'ALL', label: '全部' },
-                { id: 'CN', label: 'A股' },
-                { id: 'US', label: '美股' },
-                { id: 'HK', label: '港股' },
+                { id: 'GAINERS', label: '涨幅' },
+                { id: 'ACTIVE', label: '活跃' },
               ] as const
             ).map((tab) => (
                 <button
@@ -148,7 +175,7 @@ export function TradePage() {
             <input
               value={quickFilterText}
               onChange={(e) => setQuickFilterText(e.target.value)}
-              placeholder={historyMode ? '搜三市场历史代码 / 名称…' : '搜全市场代码 / 名称...'}
+              placeholder={historyMode ? `搜 ${marketMeta.label} 历史代码 / 名称…` : `搜 ${marketMeta.label} 代码 / 名称...`}
               className="flex-1 bg-transparent text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none min-w-0"
             />
           </div>
@@ -156,7 +183,9 @@ export function TradePage() {
 
         <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
           {sidebarSymbols.length === 0 ? (
-            <div className="p-6 text-center text-[11px] text-[var(--text-muted)]">暂无匹配标的</div>
+            <div className="p-6 text-center text-[11px] text-[var(--text-muted)]">
+              {listFilter === 'WATCH' ? `暂无${marketMeta.label}自选股` : `暂无匹配${marketMeta.label}标的`}
+            </div>
           ) : (
             sidebarSymbols.map((sym) => {
               const q = quotes[sym];
@@ -205,6 +234,27 @@ export function TradePage() {
                 </button>
               );
             })
+          )}
+
+          {listFilter !== 'WATCH' && !quickFilterText.trim() && (
+            <div className="p-2.5 text-center border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60">
+              <div className="text-[10.5px] font-mono-num text-[var(--text-muted)] mb-1.5">
+                已加载 {sidebarSymbols.length}
+                {marketCatalogTotal[activeMarket] > sidebarSymbols.length
+                  ? ` / ${marketCatalogTotal[activeMarket].toLocaleString()} 只`
+                  : ' 只'}
+              </div>
+              {(marketCatalogTotal[activeMarket] > sidebarSymbols.length || historyMode) && (
+                <button
+                  type="button"
+                  disabled={marketCatalogLoading}
+                  onClick={() => void loadMoreMarketQuotes(activeMarket)}
+                  className="w-full py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {marketCatalogLoading ? '加载中…' : `加载更多${marketMeta.label}`}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </aside>
@@ -313,7 +363,7 @@ export function TradePage() {
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              当前持仓 ({positions.length})
+              {marketMeta.label}持仓 ({marketPositions.length})
             </button>
             <button
               onClick={() => setBottomTab('pending')}
@@ -333,7 +383,7 @@ export function TradePage() {
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              最近成交 ({trades.length})
+              最近成交 ({marketTrades.length})
             </button>
           </div>
 
@@ -351,14 +401,14 @@ export function TradePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] font-mono-num">
-                  {positions.length === 0 ? (
+                  {marketPositions.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center font-sans text-[var(--text-muted)]">
-                        暂无持仓，可在右侧面板委托买入第一只股票
+                        暂无{marketMeta.label}持仓，可在右侧面板委托买入第一只{marketMeta.label}股票
                       </td>
                     </tr>
                   ) : (
-                    positions.map((pos) => {
+                    marketPositions.map((pos) => {
                       const pnlUp = pos.unrealizedPnl >= 0;
                       const locked = pos.quantity - pos.availableQuantity;
                       return (
@@ -473,14 +523,14 @@ export function TradePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] font-mono-num">
-                  {trades.length === 0 ? (
+                  {marketTrades.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center font-sans text-[var(--text-muted)]">
-                        暂无成交记录
+                        暂无{marketMeta.label}成交记录
                       </td>
                     </tr>
                   ) : (
-                    trades.slice(0, 10).map((t) => (
+                    marketTrades.slice(0, 10).map((t) => (
                       <tr key={t.id} className="hover:bg-[var(--bg-subtle)]">
                         <td className="py-2 px-3 text-[var(--text-muted)]">{formatDateTimeShort(t.executedAt)}</td>
                         <td className="py-2 px-3 font-sans font-semibold text-[var(--text-primary)]">{t.name}</td>

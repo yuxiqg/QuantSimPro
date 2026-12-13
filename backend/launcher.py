@@ -135,7 +135,7 @@ def desktop(app):
             try:
                 if window.events.loaded.wait(25):
                     for _ in range(50):
-                        if window.evaluate_js("document.body.innerText.includes('历史炒股')"):
+                        if window.evaluate_js("document.body.innerText.includes('行情大厅') || document.body.innerText.includes('历史')"):
                             passed.set()
                             break
                         time.sleep(0.1)

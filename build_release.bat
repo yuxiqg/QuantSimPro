@@ -9,6 +9,7 @@ set "PACKAGER=%ROOT_DIR%backend\package_release.py"
 
 set "NO_PAUSE=0"
 set "BUILD_FRONTEND=1"
+set "NO_DEPLOY=0"
 set "HAS_VERSION_OPT=0"
 set "HAS_OVERWRITE=0"
 set "PY_ARGS="
@@ -39,6 +40,12 @@ if /I "%~1"=="-h" goto :usage
 if "%~1"=="/?" goto :usage
 if /I "%~1"=="--version" goto :opt_version
 if /I "%~1"=="--bump" goto :opt_bump
+if /I "%~1"=="--no-deploy" (
+    set "NO_DEPLOY=1"
+    set "PY_ARGS=%PY_ARGS% --no-deploy"
+    shift
+    goto :parse_args
+)
 if /I "%~1"=="--overwrite" (
     set "HAS_OVERWRITE=1"
     set "PY_ARGS=%PY_ARGS% --overwrite"
@@ -139,7 +146,10 @@ set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 if "%EXIT_CODE%"=="0" (
     echo [OK] Build and packaging completed successfully.
-    echo Output directory: "%ROOT_DIR%release"
+    echo Release directory : "%ROOT_DIR%release"
+    if "%NO_DEPLOY%"=="0" (
+        echo Live app updated  : "%ROOT_DIR%release\QuantSimPro" ^(data\ preserved^)
+    )
 ) else (
     echo [ERROR] Build failed with exit code %EXIT_CODE%.
 )
@@ -157,17 +167,18 @@ exit /b %EXIT_CODE%
 :usage
 echo Usage: build_release.bat [options]
 echo.
-echo Builds the frontend and packages QuantSim Pro into release\vX.Y.Z\QuantSimPro-vX.Y.Z.zip
-echo via backend\package_release.py.
+echo Builds the frontend, packages QuantSim Pro into release\vX.Y.Z\QuantSimPro-vX.Y.Z.zip,
+echo and updates release\QuantSimPro in-place while preserving release\QuantSimPro\data\.
 echo.
 echo Default behavior (double-click or no arguments):
-echo   --bump patch --build-frontend
+echo   --bump patch --build-frontend (and deploy into release\QuantSimPro)
 echo.
 echo Options:
 echo   --bump ^<patch^|minor^|major^>  Increment semver in VERSION and frontend\package.json
 echo   --version ^<X.Y.Z^>           Set an explicit semver version before building
 echo   --overwrite                 Overwrite existing release\vX.Y.Z directory (uses current VERSION if no --bump/--version)
 echo   --skip-frontend             Skip "npm run build" and reuse existing frontend\dist
+echo   --no-deploy                 Only build release\vX.Y.Z without updating release\QuantSimPro
 echo   --no-pause                  Exit immediately without "Press any key to continue"
 echo   -h, --help                  Show this help message
 exit /b 0

@@ -17,7 +17,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException
 
-from . import auth, replay, trading
+from . import auth, histstore, replay, trading
 from . import schemas as wire
 from .auth import Login, Register, Ticket, UserID
 from .core import CURRENCY, FX, FX_AS_OF, D, Problem, unavailable
@@ -34,7 +34,7 @@ from .db import (
     transaction,
 )
 from .hub import Hub
-from .market import BENCH, DEFAULT, Market, canonical, region
+from .market import BENCH_BY_MARKET, DEFAULT, Market, canonical, region
 from .portfolio import curve, valuation
 
 feed = Market()
@@ -45,6 +45,7 @@ hub = Hub(feed)
 async def lifespan(app):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await histstore.ensure_schema()
     tasks = [asyncio.create_task(hub.poll()), asyncio.create_task(hub.snapshots())]
     try:
         yield
@@ -54,6 +55,7 @@ async def lifespan(app):
         await asyncio.gather(*tasks, return_exceptions=True)
         await feed.http.aclose()
         await engine.dispose()
+        await histstore.dispose_history_engine()
 
 
 app = FastAPI(title="QuantSim Pro", version="1.0", lifespan=lifespan)
@@ -163,6 +165,11 @@ async def deposit(req: auth.Deposit, user: UserID):
 api.include_router(replay.routes(feed))
 
 
+@api.get("/history-store/stats")
+async def history_store_stats():
+    return await histstore.store_stats()
+
+
 @api.get("/markets/indices", response_model=list[wire.MarketIndex])
 async def indices():
     return await feed.indices()
@@ -230,7 +237,7 @@ async def book(symbol: str):
 async def bars(
     symbol: str,
     interval: Literal["1m", "5m", "15m", "1h", "1d", "1w"] = "1d",
-    limit: Annotated[int, Query(ge=1, le=1000)] = 120,
+    limit: Annotated[int, Query(ge=1, le=5000)] = 1000,
 ):
     return await feed.kline(canonical(symbol), interval, limit)
 
@@ -319,14 +326,18 @@ async def positions(user: UserID):
 
 
 @api.get("/portfolio/equity-curve", response_model=list[wire.EquityPoint])
-async def equity(user: UserID, range: Literal["7D", "1M", "3M", "ALL"] = "ALL"):
+async def equity(
+    user: UserID,
+    range: Literal["7D", "1M", "3M", "ALL"] = "ALL",
+    market: MarketFilter = "ALL",
+):
     async with transaction() as db:
         held = list(await db.scalars(select(Position.symbol).filter_by(user_id=user)))
     prefetched = await feed.batch(held, partial=False) if held else {}
-    bench = await feed.batch([BENCH], partial=True)
+    bench = await feed.batch(list(BENCH_BY_MARKET.values()), partial=True)
     prefetched.update(bench)
     async with transaction(True, user) as db:
-        return await curve(db, user, feed, range, prefetched=prefetched)
+        return await curve(db, user, feed, range, market=market, prefetched=prefetched)
 
 
 async def watch_symbols(db, user):

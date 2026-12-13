@@ -1,7 +1,8 @@
 import { AlertTriangle, X } from 'lucide-react';
 import { useState } from 'react';
 import { useTerminalStore } from '../store/useTerminalStore';
-import { CapitalFields, defaults } from './Funding';
+
+const ZERO_CAPITAL = { initialCashCny: 0, initialCashUsd: 0, initialCashHkd: 0 };
 
 export function AuthModal() {
   const { authModalOpen, setAuthModalOpen, login, register, dataMode } = useTerminalStore();
@@ -12,7 +13,6 @@ export function AuthModal() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [capital, setCapital] = useState(defaults);
 
   if (!authModalOpen) return null;
 
@@ -24,7 +24,7 @@ export function AuthModal() {
       if (tab === 'login') {
         await login(account, password);
       } else {
-        await register(username, email, password, capital);
+        await register(username, email, password, ZERO_CAPITAL);
       }
       setAccount('');
       setUsername('');
@@ -50,7 +50,7 @@ export function AuthModal() {
               {tab === 'login' ? '登录 QuantSim Pro' : '创建交易账户'}
             </h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              三大市场独立记账，起始本金可自定义，支持随时充值。
+              三大市场独立记账，初始资金默认 0，登录后可随时充值。
             </p>
           </div>
           <button
@@ -139,7 +139,6 @@ export function AuthModal() {
             />
           </div>
 
-          {tab === 'register' && <CapitalFields value={capital} change={setCapital} />}
           {error && (
             <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs text-rose-400">
               {error}

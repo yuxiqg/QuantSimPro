@@ -71,7 +71,7 @@ export interface IDataClient {
   // Portfolio & Watchlist
   getPortfolioSummary(): Promise<PortfolioSummary>;
   getPositions(): Promise<PositionItem[]>;
-  getEquityCurve(range: EquityRange): Promise<EquityPoint[]>;
+  getEquityCurve(range: EquityRange, market?: MarketType | 'ALL'): Promise<EquityPoint[]>;
   getWatchlist(): Promise<string[]>;
   addWatchlist(symbol: string): Promise<string[]>;
   removeWatchlist(symbol: string): Promise<string[]>;

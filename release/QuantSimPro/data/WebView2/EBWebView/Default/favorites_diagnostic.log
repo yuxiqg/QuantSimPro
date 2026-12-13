@@ -117,3 +117,42 @@
 2026-12-12 06:44:31.533: [INFO] BookmarksLoadDropped droppedNodes=0
 2026-12-12 06:44:31.533: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
 2026-12-12 06:46:01.908: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 08:03:45.746: [INFO] CurrentProfilePath: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 08:03:45.746: [INFO] Profiles total count: 1
+2026-12-13 08:03:45.746: [INFO] Profile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-12T06:44:31.713Z
+2026-12-13 08:03:45.746: [INFO] LastUsedProfileDir: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 08:03:45.746: [INFO] MostRecentlyActiveProfile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-12T06:44:31.713Z
+2026-12-13 08:03:45.746: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 08:03:45.746: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 08:03:45.746: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 08:03:45.746: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 08:32:43.838: [INFO] CurrentProfilePath: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 08:32:43.838: [INFO] Profiles total count: 1
+2026-12-13 08:32:43.838: [INFO] Profile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T08:03:45.885Z
+2026-12-13 08:32:43.838: [INFO] LastUsedProfileDir: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 08:32:43.838: [INFO] MostRecentlyActiveProfile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T08:03:45.885Z
+2026-12-13 08:32:43.838: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 08:32:43.838: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 08:32:43.838: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 08:32:43.838: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:25:12.227: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:30:31.660: [INFO] CurrentProfilePath: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 09:30:31.660: [INFO] Profiles total count: 1
+2026-12-13 09:30:31.660: [INFO] Profile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T09:25:11.376Z
+2026-12-13 09:30:31.660: [INFO] LastUsedProfileDir: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 09:30:31.660: [INFO] MostRecentlyActiveProfile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T09:25:11.376Z
+2026-12-13 09:30:31.660: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 09:30:31.660: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 09:30:31.660: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 09:30:31.660: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 09:30:37.017: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 14:34:10.497: [INFO] CurrentProfilePath: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 14:34:10.497: [INFO] Profiles total count: 1
+2026-12-13 14:34:10.497: [INFO] Profile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T09:30:31.842Z
+2026-12-13 14:34:10.497: [INFO] LastUsedProfileDir: D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default
+2026-12-13 14:34:10.497: [INFO] MostRecentlyActiveProfile: name=用户配置 1 path=D:\File\Documents\Code\QuantSimPro\release\QuantSimPro\data\WebView2\EBWebView\Default lastActive=2026-12-13T09:30:31.842Z
+2026-12-13 14:34:10.497: [INFO] OnDoneLoading sync enabled: 0
+2026-12-13 14:34:10.497: [INFO] BookmarkModelLoaded, ids_reassigned: 0
+2026-12-13 14:34:10.497: [INFO] BookmarksLoadDropped droppedNodes=0
+2026-12-13 14:34:10.497: [INFO] BookmarksSnapshot Startup total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1
+2026-12-13 14:35:11.431: [INFO] BookmarksSnapshot Shutdown total=0 bar=0 other=0 mobile=0 showBar=0 showBarNTP=1

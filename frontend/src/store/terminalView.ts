@@ -7,6 +7,7 @@ export type { NavTab, TradingMode } from './useTerminalStore';
 type View = TerminalState & {
   historyMode?: boolean;
   loadHistoryPage?: (market?: MarketType | 'ALL') => Promise<void>;
+  historyStoreStats?: Record<MarketType, { symbols: number; bars: number; minDate: string; maxDate: string }>;
   directory: Pick<IDataClient, 'searchStocks' | 'getCatalog'>;
 };
 

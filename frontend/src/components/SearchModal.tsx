@@ -1,16 +1,28 @@
 import { Search, Star, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTerminalStore } from '../store/terminalView';
-import type { MarketType, StockQuote } from '../types/domain';
+import type { StockQuote } from '../types/domain';
 import { formatPrice, formatSignedPercent, MARKET_META } from '../utils/finance';
 
 export function SearchModal() {
-  const { directory, historyMode, searchOpen, setSearchOpen, selectSymbol, watchlist, toggleWatchlist, quotes, quoteOrder } = useTerminalStore();
+  const {
+    activeMarket,
+    directory,
+    historyMode,
+    searchOpen,
+    setSearchOpen,
+    selectSymbol,
+    watchlist,
+    toggleWatchlist,
+    quotes,
+    quoteOrder,
+  } = useTerminalStore();
   const [query, setQuery] = useState('');
-  const [market, setMarket] = useState<MarketType | 'ALL'>('ALL');
   const [results, setResults] = useState<StockQuote[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const marketMeta = MARKET_META[activeMarket];
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -25,6 +37,11 @@ export function SearchModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [searchOpen, setSearchOpen]);
 
+  // Clear query when switching market
+  useEffect(() => {
+    setQuery('');
+  }, [activeMarket]);
+
   useEffect(() => {
     if (!searchOpen) return;
     setTimeout(() => inputRef.current?.focus(), 30);
@@ -32,7 +49,7 @@ export function SearchModal() {
     if (!trimmed) {
       const defaults = quoteOrder
         .map((s) => quotes[s])
-        .filter((q): q is StockQuote => Boolean(q) && (market === 'ALL' || q.market === market))
+        .filter((q): q is StockQuote => Boolean(q) && q.market === activeMarket)
         .slice(0, 12);
       setResults(defaults);
       setActiveIdx(0);
@@ -42,10 +59,10 @@ export function SearchModal() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       directory
-        .searchStocks(trimmed, market)
+        .searchStocks(trimmed, activeMarket)
         .then((list) => {
           if (!cancelled) {
-            setResults(list);
+            setResults(list.filter((item) => item.market === activeMarket));
             setActiveIdx(0);
           }
         })
@@ -58,7 +75,7 @@ export function SearchModal() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchOpen, query, market, query ? null : quotes, query ? null : quoteOrder]);
+  }, [searchOpen, query, activeMarket, directory, query ? null : quotes, query ? null : quoteOrder]);
 
   if (!searchOpen) return null;
 
@@ -93,7 +110,7 @@ export function SearchModal() {
                 handleSelect(results[activeIdx].symbol);
               }
             }}
-            placeholder="输入股票代码、中文名、英文名或行业（如 600519、NVDA、腾讯）..."
+            placeholder={`搜索${marketMeta.label}代码、名称或行业（${marketMeta.searchPlaceholder}）...`}
             className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
           <button
@@ -104,28 +121,25 @@ export function SearchModal() {
           </button>
         </div>
 
-        {/* Market Filter */}
-        <div className="flex items-center gap-1.5 px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-          {(['ALL', 'CN', 'US', 'HK'] as const).map((m) => (
-            <button
-              key={m}
-              onClick={() => setMarket(m)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-                market === m
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              {m === 'ALL' ? '全部市场' : MARKET_META[m].label}
-            </button>
-          ))}
+        {/* Locked Market Scope Indicator */}
+        <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px]">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: marketMeta.accent }} />
+            <span className="font-semibold text-[var(--text-primary)]">{marketMeta.fullLabel}</span>
+            <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+              {marketMeta.currency}
+            </span>
+          </div>
+          <span className="text-[10.5px] text-[var(--text-muted)]">仅检索当前市场 · 切换市场请按 Alt+1/2/3</span>
         </div>
 
         {/* Results */}
         <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border-subtle)]">
           {results.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              {historyMode ? '未找到匹配的历史数据，请尝试完整股票代码。' : '未找到匹配的股票。'}
+              {historyMode
+                ? `未找到匹配的${marketMeta.label}历史数据，请尝试完整股票代码。`
+                : `未找到匹配的${marketMeta.label}股票。`}
             </div>
           ) : (
             results.map((item, idx) => {
@@ -146,7 +160,7 @@ export function SearchModal() {
                       className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
                       style={{ backgroundColor: meta.badgeBg, color: meta.badgeText }}
                     >
-                      {meta.label}
+                      {meta.shortLabel}
                     </span>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">

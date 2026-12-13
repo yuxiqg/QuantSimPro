@@ -145,6 +145,16 @@ class Snapshot(Owned, Base):
     benchmark: Mapped[Decimal | None]
 
 
+class MarketSnapshot(Owned, Base):
+    __tablename__ = "market_equity"
+    __table_args__ = (UniqueConstraint("user_id", "market", "date"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market: Mapped[str]
+    date: Mapped[str]
+    value: Mapped[Decimal]
+    benchmark: Mapped[Decimal | None]
+
+
 url = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{DATA / 'quantsim.db'}")
 engine = create_async_engine(
     url, connect_args={"timeout": 30} if url.startswith("sqlite") else {}

@@ -23,7 +23,7 @@ import type {
   TradeFill,
   UserProfile,
 } from '../types/domain';
-import { roundMoney } from '../utils/finance';
+import { inferMarketFromSymbol, MARKET_META, roundMoney } from '../utils/finance';
 
 export type NavTab = 'trade' | 'markets' | 'portfolio' | 'orders' | 'history';
 export type TradingMode = 'live' | 'history';
@@ -59,6 +59,11 @@ export interface TerminalState {
   priceFlash: Record<string, 'up' | 'down' | null>;
 
   // Active Trade Terminal State
+  activeMarket: MarketType;
+  lastSymbolByMarket: Record<MarketType, string>;
+  marketCatalogPage: Record<MarketType, number>;
+  marketCatalogTotal: Record<MarketType, number>;
+  marketCatalogLoading: boolean;
   activeSymbol: string;
   klineInterval: KlineInterval;
   klineBars: KlineBar[];
@@ -90,6 +95,8 @@ export interface TerminalState {
   dismissToast: (id: string) => void;
 
   selectSymbol: (symbol: string, switchToTrade?: boolean) => Promise<void>;
+  setActiveMarket: (market: MarketType) => Promise<void>;
+  loadMoreMarketQuotes: (market?: MarketType) => Promise<void>;
   setKlineInterval: (interval: KlineInterval) => Promise<void>;
   setSelectedLimitPrice: (price: number | null) => void;
   toggleWatchlist: (symbol: string) => Promise<void>;
@@ -108,6 +115,19 @@ export interface TerminalState {
 
 const THEME_KEY = 'quantsim_theme';
 const SCHEME_KEY = 'quantsim_color_scheme';
+const MARKET_KEY = 'quantsim_active_market';
+
+function readInitialMarket(): MarketType {
+  if (typeof localStorage === 'undefined') return 'CN';
+  const saved = localStorage.getItem(MARKET_KEY);
+  return saved === 'US' || saved === 'HK' || saved === 'CN' ? saved : 'CN';
+}
+
+function saveActiveMarket(market: MarketType) {
+  if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+    localStorage.setItem(MARKET_KEY, market);
+  }
+}
 
 function syncDesktopTitlebar(theme: 'dark' | 'light') {
   if (typeof window === 'undefined') return;
@@ -133,6 +153,7 @@ const initialTheme = (typeof localStorage !== 'undefined' && localStorage.getIte
 const initialScheme = (typeof localStorage !== 'undefined' && localStorage.getItem(SCHEME_KEY) === 'intl'
   ? 'intl'
   : 'cn') as ColorScheme;
+const initialMarket: MarketType = readInitialMarket();
 
 applyHtmlPreferences(initialTheme, initialScheme);
 if (typeof window !== 'undefined') {
@@ -150,6 +171,7 @@ let barRequest = 0;
 let bookRequest = 0;
 let pendingBook: string | null = null;
 let lastBarCheck = 0;
+let lastBookCheck = 0;
 let lastAccountCheck = 0;
 let subscriptions = new Set<string>();
 let starting = false;
@@ -160,9 +182,11 @@ const emptyAccount = {
 };
 
 function syncSubscriptions() {
-  const { activeSymbol, positions, watchlist, quoteOrder } = useTerminalStore.getState();
+  const { activeMarket, activeSymbol, positions, watchlist, quoteOrder, quotes } = useTerminalStore.getState();
   const client = getDataClient();
-  const desired = new Set([activeSymbol, ...positions.map(p => p.symbol), ...watchlist, ...quoteOrder.slice(0, 12)]);
+  const marketTop = quoteOrder.filter((s) => quotes[s]?.market === activeMarket).slice(0, 12);
+  const topFallback = marketTop.length > 0 ? marketTop : quoteOrder.slice(0, 12);
+  const desired = new Set([activeSymbol, ...positions.map(p => p.symbol), ...watchlist, ...topFallback]);
   const next = new Set([...desired].slice(0, 200));
   client.unsubscribe([...subscriptions].filter(s => !next.has(s)));
   client.subscribe([...next].filter(s => !subscriptions.has(s)));
@@ -184,6 +208,7 @@ async function loadMissingQuotes() {
 async function loadBook(symbol: string, background = false) {
   if (background && pendingBook === symbol) return;
   pendingBook = symbol;
+  lastBookCheck = Date.now();
   const request = ++bookRequest;
   const book = await getDataClient().getOrderBook(symbol).catch(() => null);
   if (request === bookRequest) pendingBook = null;
@@ -195,9 +220,10 @@ async function loadBook(symbol: string, background = false) {
 async function loadBars(background = false) {
   const request = ++barRequest;
   const { activeSymbol, klineInterval, pushToast } = useTerminalStore.getState();
+  const limit = klineInterval === '1d' || klineInterval === '1w' ? 2000 : 1000;
   lastBarCheck = Date.now();
   try {
-    const bars = await getDataClient().getKline(activeSymbol, klineInterval, 120);
+    const bars = await getDataClient().getKline(activeSymbol, klineInterval, limit);
     if (request !== barRequest) return;
     const current = useTerminalStore.getState().klineBars;
     const last = current.at(-1);
@@ -208,7 +234,7 @@ async function loadBars(background = false) {
       if ((bars.at(-1)?.time ?? 0) <= last.time) {
         const merged = latest ? { ...latest, close: last.close, high: Math.max(latest.high, last.high),
           low: Math.min(latest.low, last.low), volume: Math.max(latest.volume, last.volume) } : last;
-        useTerminalStore.setState({ klineBars: [...history.slice(-119), merged] });
+        useTerminalStore.setState({ klineBars: [...history.slice(-(limit - 1)), merged] });
         return;
       }
     }
@@ -253,7 +279,16 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   quoteOrder: [],
   priceFlash: {},
 
-  activeSymbol: '600519.SH',
+  activeMarket: initialMarket,
+  lastSymbolByMarket: {
+    CN: MARKET_META.CN.defaultSymbol,
+    US: MARKET_META.US.defaultSymbol,
+    HK: MARKET_META.HK.defaultSymbol,
+  },
+  marketCatalogPage: { CN: 0, US: 0, HK: 0 },
+  marketCatalogTotal: { CN: 0, US: 0, HK: 0 },
+  marketCatalogLoading: false,
+  activeSymbol: MARKET_META[initialMarket].defaultSymbol,
   klineInterval: '1d',
   klineBars: [],
   klineLoading: false,
@@ -326,12 +361,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const client = getDataClient();
 
     try {
+      const currentMarket = get().activeMarket;
       const [indices, fxRates, stockList, catalogPage, user] = await Promise.all([
         client.getIndices(),
         client.getFxRates(),
         client.getStocks({ limit: 50 }),
         client
-          .getCatalog({ market: 'ALL', sort: 'changePercent', order: 'desc', page: 1, pageSize: 50 })
+          .getCatalog({ market: currentMarket, sort: 'changePercent', order: 'desc', page: 1, pageSize: 50 })
           .catch(() => null),
         client.getMe(),
       ]);
@@ -345,9 +381,26 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         quotesMap[s.symbol] = s;
       }
 
-      const defaultSymbol = quotesMap['600519.SH'] ? '600519.SH' : order[0] || '600519.SH';
+      const preferred = MARKET_META[currentMarket].defaultSymbol;
+      const marketFirst = order.find((sym) => quotesMap[sym]?.market === currentMarket);
+      const defaultSymbol =
+        quotesMap[preferred]?.market === currentMarket
+          ? preferred
+          : marketFirst || (quotesMap['600519.SH'] ? '600519.SH' : order[0] || '600519.SH');
 
-      set({ initialized: true, indices, fxRates });
+      set((state) => ({
+        initialized: true,
+        indices,
+        fxRates,
+        marketCatalogPage: catalogPage?.items?.length
+          ? { ...state.marketCatalogPage, [currentMarket]: 1 }
+          : state.marketCatalogPage,
+        marketCatalogTotal: catalogPage?.totalsByMarket
+          ? { ...state.marketCatalogTotal, ...catalogPage.totalsByMarket }
+          : catalogPage?.total
+          ? { ...state.marketCatalogTotal, [currentMarket]: catalogPage.total }
+          : state.marketCatalogTotal,
+      }));
       get().mergeQuotes(Object.values(quotesMap));
       if (version === session) {
         set({ user });
@@ -519,7 +572,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           });
 
           if (symbol === get().activeSymbol) {
-            void loadBook(symbol, true);
+            if (prevQuote.status !== 'CLOSED' && Date.now() - lastBookCheck >= 4000) {
+              void loadBook(symbol, true);
+            }
             if (!get().klineLoading && Date.now() - lastBarCheck >= 30000 && client.mode === 'api') {
               void loadBars(true);
             }
@@ -549,10 +604,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   selectSymbol: async (symbol, switchToTrade = false) => {
     const request = ++symbolRequest;
-    set({
-      activeSymbol: symbol, klineLoading: true, klineBars: [], orderBook: null, selectedLimitPrice: null,
+    const prevState = get();
+    const inferredMarket = prevState.quotes[symbol]?.market ?? inferMarketFromSymbol(symbol, prevState.activeMarket);
+    saveActiveMarket(inferredMarket);
+    set((state) => ({
+      activeMarket: inferredMarket,
+      lastSymbolByMarket: { ...state.lastSymbolByMarket, [inferredMarket]: symbol },
+      activeSymbol: symbol,
+      klineLoading: true,
+      klineBars: [],
+      orderBook: null,
+      selectedLimitPrice: null,
       ...(switchToTrade ? { activeTab: 'trade' as NavTab } : {}),
-    });
+    }));
     syncSubscriptions();
     const snapshot = getDataClient().getQuote(symbol).then(quote => {
       if (request === symbolRequest && quote.symbol === symbol) get().mergeQuotes([quote]);
@@ -560,6 +624,77 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       if (request === symbolRequest) get().pushToast({ kind: 'error', title: '最新报价暂不可用' });
     });
     await Promise.all([snapshot, loadBars(), loadBook(symbol)]);
+  },
+
+  setActiveMarket: async (market) => {
+    const state = get();
+    saveActiveMarket(market);
+    set({ activeMarket: market });
+
+    const pickTarget = (s: TerminalState): string | null => {
+      const remembered = s.lastSymbolByMarket[market];
+      if (remembered && s.quotes[remembered]?.market === market) return remembered;
+      const fallbackDefault = MARKET_META[market].defaultSymbol;
+      if (s.quotes[fallbackDefault]?.market === market) return fallbackDefault;
+      return s.quoteOrder.find((sym) => s.quotes[sym]?.market === market) ?? null;
+    };
+
+    const needsFirstPage = state.marketCatalogPage[market] < 1;
+    let target = pickTarget(get());
+    if (!target) {
+      await get().loadMoreMarketQuotes(market);
+      if (get().activeMarket !== market) return;
+      target = pickTarget(get()) ?? MARKET_META[market].defaultSymbol;
+    } else if (needsFirstPage) {
+      void get().loadMoreMarketQuotes(market);
+    }
+
+    if (target && target !== get().activeSymbol) {
+      await get().selectSymbol(target);
+    } else {
+      syncSubscriptions();
+    }
+
+    if (get().user && get().activeMarket === market) {
+      void get().setEquityRange(get().equityRange);
+    }
+  },
+
+  loadMoreMarketQuotes: async (targetMarket) => {
+    const market = targetMarket ?? get().activeMarket;
+    if (get().marketCatalogLoading) return;
+    const nextPage = (get().marketCatalogPage[market] || 0) + 1;
+    const client = getDataClient();
+    set({ marketCatalogLoading: true });
+    try {
+      const page = await client.getCatalog({
+        market,
+        sort: 'changePercent',
+        order: 'desc',
+        page: nextPage,
+        pageSize: 50,
+      });
+      if (page.items.length > 0) {
+        get().mergeQuotes(page.items);
+      }
+      set((s) => ({
+        marketCatalogPage: { ...s.marketCatalogPage, [market]: nextPage },
+        marketCatalogTotal: page.totalsByMarket
+          ? { ...s.marketCatalogTotal, ...page.totalsByMarket }
+          : { ...s.marketCatalogTotal, [market]: Math.max(s.marketCatalogTotal[market], page.total || page.items.length) },
+      }));
+    } catch {
+      if (nextPage === 1) {
+        try {
+          const list = await client.getStocks({ market, limit: 50 });
+          get().mergeQuotes(list);
+        } catch {
+          // keep local quotes
+        }
+      }
+    } finally {
+      set({ marketCatalogLoading: false });
+    }
   },
 
   setKlineInterval: async (interval) => {
@@ -604,7 +739,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         client.getOrders(),
         client.getTrades(),
         client.getCashFlows(),
-        client.getEquityCurve(get().equityRange),
+        client.getEquityCurve(get().equityRange, get().activeMarket),
       ]);
       if (version !== session || request !== accountRequest) return;
       set({ portfolio, positions, orders, trades, cashFlows,
@@ -620,10 +755,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   setEquityRange: async (range) => {
     const version = session;
     const request = ++curveRequest;
+    const market = get().activeMarket;
     set({ equityRange: range });
     try {
-      const equityCurve = await getDataClient().getEquityCurve(range);
-      if (session === version && request === curveRequest) set({ equityCurve });
+      const equityCurve = await getDataClient().getEquityCurve(range, market);
+      if (session === version && request === curveRequest && get().activeMarket === market) {
+        set({ equityCurve });
+      }
     } catch {
       // Retain the previous series if the upstream is unavailable.
     }
@@ -675,7 +813,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const res = await client.register({ username, email, password, ...capital });
     await openAccount(res.user, version);
     if (version !== session) return;
-    get().pushToast({ kind: 'success', title: `账户创建成功`, detail: `已为您分配三大市场起始资金` });
+    get().pushToast({ kind: 'success', title: `账户创建成功`, detail: `各市场初始资金为 0，可随时充值交易` });
   },
 
   logout: () => {

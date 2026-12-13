@@ -53,6 +53,7 @@ export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' |
   const ma5Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ma10Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ma20Ref = useRef<ISeriesApi<'Line'> | null>(null);
+  const viewportKeyRef = useRef<string>('');
 
   const upColor = colorScheme === 'cn' ? '#f04458' : '#00c48c';
   const downColor = colorScheme === 'cn' ? '#00c48c' : '#f04458';
@@ -239,11 +240,29 @@ export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' |
     };
   }, [klineBars, showMA, chartStyle, upVolColor, downVolColor, barsByTime]);
 
-  // Fit content when symbol or interval changes
+  // Set readable default window (~130 recent bars) once bars load for a new symbol/interval/style,
+  // while keeping all earlier historical bars scrollable and zoomable to the left.
   useEffect(() => {
     setHoveredBar(null);
-    chartRef.current?.timeScale().fitContent();
+    viewportKeyRef.current = '';
   }, [quote.symbol, klineInterval, chartStyle]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || klineBars.length === 0) return;
+    const key = `${quote.symbol}|${klineInterval}|${chartStyle}|${historyMode ? 'h' : 'l'}`;
+    if (viewportKeyRef.current === key) return;
+    viewportKeyRef.current = key;
+    const defaultWindow = 130;
+    if (klineBars.length > defaultWindow) {
+      chart.timeScale().setVisibleLogicalRange({
+        from: klineBars.length - defaultWindow,
+        to: klineBars.length + 3,
+      });
+    } else {
+      chart.timeScale().fitContent();
+    }
+  }, [quote.symbol, klineInterval, chartStyle, historyMode, klineBars.length]);
 
   const activeBar = hoveredBar || (klineBars.length > 0 ? klineBars[klineBars.length - 1] : null);
   const isHistory = Boolean(historyMode);

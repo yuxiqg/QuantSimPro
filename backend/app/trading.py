@@ -2,7 +2,7 @@ from pydantic.alias_generators import to_camel
 from sqlalchemy import delete, select
 
 from .core import AFTER_HOURS, CURRENCY, FX, D, Problem, day, money, now, status
-from .db import Cash, Fill, Flow, Order, Position, Snapshot
+from .db import Cash, Fill, Flow, MarketSnapshot, Order, Position, Snapshot
 
 
 def public(row):
@@ -65,17 +65,19 @@ def cash_entry(db, cash, kind, amount, symbol=None):
 
 async def initialize(db, user, capitals, reset=False):
     if reset:
-        for model in (Fill, Flow, Order, Position, Snapshot, Cash):
+        for model in (Fill, Flow, Order, Position, Snapshot, MarketSnapshot, Cash):
             await db.execute(delete(model).where(model.user_id == user))
     equity = D(0)
+    today = day()
     for market, initial in capitals.items():
         cash = Cash(
             user_id=user, market=market, available=D(0), frozen=D(0), initial=initial
         )
         db.add(cash)
         cash_entry(db, cash, "RESET" if reset else "INIT", initial)
+        db.add(MarketSnapshot(user_id=user, market=market, date=today, value=money(initial)))
         equity += initial * FX[CURRENCY[market]]
-    db.add(Snapshot(user_id=user, date=day(), value=money(equity)))
+    db.add(Snapshot(user_id=user, date=today, value=money(equity)))
     await db.flush()
 
 

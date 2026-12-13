@@ -1,10 +1,26 @@
 import { ArrowUpRight, PieChart, Plus, RotateCcw, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { useTerminalStore } from '../store/terminalView';
-import type { EquityPoint, EquityRange, MarketType } from '../types/domain';
+import type { CurrencyType, EquityPoint, EquityRange, MarketType } from '../types/domain';
 import { formatMoney, formatPrice, formatSignedPercent, MARKET_META } from '../utils/finance';
 
-function EquityCurveChart({ points, initialEquityCny }: { points: EquityPoint[]; initialEquityCny: number }) {
+const BENCHMARK_LABEL: Record<MarketType, string> = {
+  CN: '沪深300基准：',
+  US: '标普500基准：',
+  HK: '恒生指数基准：',
+};
+
+function EquityCurveChart({
+  points,
+  initialEquity,
+  currency,
+  market,
+}: {
+  points: EquityPoint[];
+  initialEquity: number;
+  currency: CurrencyType;
+  market: MarketType;
+}) {
   const { historyMode } = useTerminalStore();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -19,7 +35,7 @@ function EquityCurveChart({ points, initialEquityCny }: { points: EquityPoint[];
       ? [
           {
             date: '初始本金',
-            portfolioValue: initialEquityCny,
+            portfolioValue: initialEquity,
             portfolioReturnPct: 0,
             benchmarkReturnPct: 0,
           },
@@ -51,7 +67,7 @@ function EquityCurveChart({ points, initialEquityCny }: { points: EquityPoint[];
   const zeroY = toY(0);
   const gridTicks = [maxVal, (maxVal + minVal) / 2, minVal];
   const activePoint = hoverIdx !== null && series[hoverIdx] ? series[hoverIdx] : series[series.length - 1];
-  const lineColor = historyMode ? '#f59e0b' : '#3b82f6';
+  const lineColor = historyMode ? '#f59e0b' : MARKET_META[market].accent;
 
   return (
     <div className="space-y-2">
@@ -59,21 +75,21 @@ function EquityCurveChart({ points, initialEquityCny }: { points: EquityPoint[];
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
             <span className="w-3 h-0.5 inline-block rounded" style={{ backgroundColor: lineColor }} />
-            账户组合收益率：
+            {MARKET_META[market].label}收益率：
             <strong className={`font-mono-num ${activePoint.portfolioReturnPct >= 0 ? 'text-up' : 'text-down'}`}>
               {formatSignedPercent(activePoint.portfolioReturnPct)}
             </strong>
           </span>
           <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
             <span className="w-3 h-0.5 bg-slate-400 inline-block rounded" />
-            {historyMode ? '盈亏平衡线：' : '沪深300基准：'}
+            {historyMode ? '盈亏平衡线：' : BENCHMARK_LABEL[market]}
             <strong className="font-mono-num text-[var(--text-secondary)]">
               {formatSignedPercent(activePoint.benchmarkReturnPct)}
             </strong>
           </span>
         </div>
         <div className="text-[11px] font-mono-num text-[var(--text-muted)]">
-          {activePoint.date} · 总资产 {formatMoney(activePoint.portfolioValue, 'CNY')}
+          {activePoint.date} · {MARKET_META[market].label}总资产 {formatMoney(activePoint.portfolioValue, currency)}
         </div>
       </div>
 
@@ -181,8 +197,18 @@ export function PortfolioPage({
   onRequestReset: () => void;
   onDeposit?: () => void;
 }) {
-  const { historyMode, portfolio, positions, fxRates, equityRange, setEquityRange, equityCurve, selectSymbol } =
-    useTerminalStore();
+  const {
+    activeMarket,
+    setActiveMarket,
+    historyMode,
+    portfolio,
+    positions,
+    fxRates,
+    equityRange,
+    setEquityRange,
+    equityCurve,
+    selectSymbol,
+  } = useTerminalStore();
 
   if (!portfolio) {
     return (
@@ -193,17 +219,20 @@ export function PortfolioPage({
   }
 
   const isHistory = Boolean(historyMode);
-  const totalPnlUp = portfolio.totalPnlCny >= 0;
-  const todayPnlUp = portfolio.todayPnlCny >= 0;
-  const positionRatio =
-    portfolio.totalEquityCny > 0 ? (portfolio.totalMarketValueCny / portfolio.totalEquityCny) * 100 : 0;
+  const marketMeta = MARKET_META[activeMarket];
+  const acc = portfolio.accounts[activeMarket];
+  const localEquity = acc.available + acc.frozen + acc.marketValue;
+  const localPnl = localEquity - acc.initialCapital;
+  const localPnlPct = acc.initialCapital > 0 ? (localPnl / acc.initialCapital) * 100 : 0;
+  const totalPnlUp = localPnl >= 0;
 
-  const visibleMarkets: MarketType[] = ['CN', 'US', 'HK'];
-  const totalFrozenCny = visibleMarkets.reduce(
-    (sum, m) => sum + portfolio.accounts[m].frozen * fxRates[portfolio.accounts[m].currency],
-    0
-  );
-  const totalAvailableCny = Math.max(0, portfolio.totalCashCny - totalFrozenCny);
+  const marketPositions = positions.filter((p) => p.market === activeMarket);
+  const localTodayPnl = marketPositions.reduce((sum, p) => sum + p.todayPnl, 0);
+  const localPrevEquity = localEquity - localTodayPnl;
+  const localTodayPnlPct = localPrevEquity > 0 ? (localTodayPnl / localPrevEquity) * 100 : 0;
+  const todayPnlUp = localTodayPnl >= 0;
+  const positionRatio = localEquity > 0 ? (acc.marketValue / localEquity) * 100 : 0;
+  const otherMarkets: MarketType[] = (['CN', 'US', 'HK'] as MarketType[]).filter((m) => m !== activeMarket);
 
   return (
     <div className="max-w-[1480px] w-full mx-auto p-4 space-y-3.5">
@@ -215,21 +244,29 @@ export function PortfolioPage({
         }}
       >
         <div>
-          <div className="text-[11.5px] text-[var(--text-muted)]">
-            {isHistory
-              ? `历史炒股折合总资产 (CNY) · 参考汇率 USD/CNY ${fxRates.USD.toFixed(2)} · HKD/CNY ${fxRates.HKD.toFixed(2)}`
-              : `折合总资产 (CNY) · 参考汇率 USD/CNY ${fxRates.USD.toFixed(2)} · HKD/CNY ${fxRates.HKD.toFixed(2)}`}
+          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+            <span
+              className="text-[10px] font-bold px-1.5 py-0.5 rounded"
+              style={{ backgroundColor: marketMeta.badgeBg, color: marketMeta.badgeText }}
+            >
+              {marketMeta.fullLabel}
+            </span>
+            <span>
+              {isHistory
+                ? `历史炒股独立账户 (${acc.currency})`
+                : `实时盘独立账户 (${acc.currency}) · ${marketMeta.tRule}`}
+            </span>
           </div>
           <div className="flex flex-wrap items-baseline gap-3 mt-1.5">
             <span className="text-3xl font-extrabold font-mono-num tracking-tight text-[var(--text-primary)]">
-              {formatMoney(portfolio.totalEquityCny, 'CNY')}
+              {formatMoney(localEquity, acc.currency)}
             </span>
             <span
               className={`text-xs font-bold font-mono-num px-2.5 py-1 rounded-md ${
                 totalPnlUp ? 'text-up bg-up-soft' : 'text-down bg-down-soft'
               }`}
             >
-              累计 {formatMoney(portfolio.totalPnlCny, 'CNY', true)} ({formatSignedPercent(portfolio.totalPnlPercent)})
+              累计 {formatMoney(localPnl, acc.currency, true)} ({formatSignedPercent(localPnlPct)})
             </span>
           </div>
         </div>
@@ -245,7 +282,7 @@ export function PortfolioPage({
               }}
             >
               <Plus className="w-3.5 h-3.5" />
-              {isHistory ? '历史充值' : '账户充值'}
+              {isHistory ? `历史${marketMeta.label}充值` : `${marketMeta.label}充值`}
             </button>
           )}
           <button
@@ -258,22 +295,22 @@ export function PortfolioPage({
         </div>
       </div>
 
-      {/* 4 Primary KPI Cards */}
+      {/* 4 Primary KPI Cards (Active Market Scoped) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">今日盈亏</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}今日持仓盈亏</div>
           <div className={`text-[22px] font-bold font-mono-num tracking-tight mt-1.5 ${todayPnlUp ? 'text-up' : 'text-down'}`}>
-            {formatMoney(portfolio.todayPnlCny, 'CNY', true)}
+            {formatMoney(localTodayPnl, acc.currency, true)}
           </div>
           <div className={`text-[11px] font-semibold font-mono-num mt-1 ${todayPnlUp ? 'text-up' : 'text-down'}`}>
-            当日回报 {formatSignedPercent(portfolio.todayPnlPercent)}
+            当日回报 {formatSignedPercent(localTodayPnlPct)}
           </div>
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">持仓总市值 / 仓位</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}持仓市值 / 仓位</div>
           <div className="text-[22px] font-bold font-mono-num tracking-tight text-[var(--text-primary)] mt-1.5">
-            {formatMoney(portfolio.totalMarketValueCny, 'CNY')}
+            {formatMoney(acc.marketValue, acc.currency)}
           </div>
           <div className="mt-2 flex items-center gap-2">
             <div className="flex-1 h-1.5 rounded-full bg-[var(--bg-input)] overflow-hidden">
@@ -281,7 +318,7 @@ export function PortfolioPage({
                 className="h-full rounded-full transition-all"
                 style={{
                   width: `${Math.min(100, positionRatio)}%`,
-                  backgroundColor: isHistory ? 'var(--amber)' : 'var(--accent)',
+                  backgroundColor: isHistory ? 'var(--amber)' : marketMeta.accent,
                 }}
               />
             </div>
@@ -292,32 +329,32 @@ export function PortfolioPage({
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">折合可用现金 (CNY)</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}可用现金 ({acc.currency})</div>
           <div className="text-[22px] font-bold font-mono-num tracking-tight text-[var(--text-primary)] mt-1.5">
-            {formatMoney(totalAvailableCny, 'CNY')}
+            {formatMoney(acc.available, acc.currency)}
           </div>
           <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-1">
-            挂单冻结 {formatMoney(totalFrozenCny, 'CNY')}
+            挂单冻结 {formatMoney(acc.frozen, acc.currency)}
           </div>
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">累计投入本金 (CNY)</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}投入本金 ({acc.currency})</div>
           <div className="text-[22px] font-bold font-mono-num tracking-tight text-[var(--text-primary)] mt-1.5">
-            {formatMoney(portfolio.initialEquityCny, 'CNY')}
+            {formatMoney(acc.initialCapital, acc.currency)}
           </div>
-          <div className="text-[11px] text-[var(--text-muted)] mt-1">三大市场独立记账</div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1">独立币种记账 · 不与其他市场混算</div>
         </div>
       </div>
 
-      {/* Equity Curve + Sub-Accounts */}
+      {/* Equity Curve + Active Account Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
         {/* Equity Curve */}
         <div className="lg:col-span-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2 text-[13px] font-bold text-[var(--text-primary)]">
-              <PieChart className="w-4 h-4 text-[var(--accent)]" />
-              账户收益曲线对比
+              <PieChart className="w-4 h-4" style={{ color: marketMeta.accent }} />
+              {marketMeta.label}账户收益曲线 ({acc.currency})
             </div>
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)]">
               {(['7D', '1M', '3M', 'ALL'] as EquityRange[]).map((r) => (
@@ -336,71 +373,113 @@ export function PortfolioPage({
             </div>
           </div>
 
-          <EquityCurveChart points={equityCurve} initialEquityCny={portfolio.initialEquityCny} />
+          <EquityCurveChart
+            points={equityCurve}
+            initialEquity={acc.initialCapital}
+            currency={acc.currency}
+            market={activeMarket}
+          />
         </div>
 
-        {/* Multi-Market Cash Sub-Accounts */}
+        {/* Active Market Account + Other Markets Quick Switch */}
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col gap-3">
           <div className="flex items-center gap-2 text-[13px] font-bold text-[var(--text-primary)]">
-            <Wallet className="w-4 h-4 text-[var(--accent)]" />
-            分市场资金账户
+            <Wallet className="w-4 h-4" style={{ color: marketMeta.accent }} />
+            {marketMeta.label}资金分布
           </div>
 
-          <div className="space-y-2.5 flex-1">
-            {visibleMarkets.map((m) => {
-              const acc = portfolio.accounts[m];
-              const meta = MARKET_META[m];
-              const totalLocal = acc.available + acc.frozen + acc.marketValue;
-              return (
-                <div
-                  key={m}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2"
+          <div
+            className="rounded-lg p-3 space-y-2"
+            style={{
+              backgroundColor: marketMeta.accentSoft,
+              border: `1px solid ${marketMeta.accentBorder}`,
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span
+                  className="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                  style={{ backgroundColor: marketMeta.badgeBg, color: marketMeta.badgeText }}
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                        style={{ backgroundColor: meta.badgeBg, color: meta.badgeText }}
-                      >
-                        {meta.label}账户
-                      </span>
-                      <span className="text-[11px] font-mono-num text-[var(--text-muted)]">{acc.currency}</span>
-                    </div>
-                    <span className="text-xs font-bold font-mono-num text-[var(--text-primary)]">
-                      {formatMoney(totalLocal, acc.currency)}
+                  当前 · {marketMeta.label}
+                </span>
+                <span className="text-[11px] font-mono-num text-[var(--text-muted)]">{acc.currency}</span>
+              </div>
+              <span className="text-sm font-bold font-mono-num text-[var(--text-primary)]">
+                {formatMoney(localEquity, acc.currency)}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] font-mono-num">
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)] font-sans">可用现金</div>
+                <div className="text-[var(--text-primary)] font-medium mt-0.5">
+                  {formatMoney(acc.available, acc.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)] font-sans">挂单冻结</div>
+                <div className={`mt-0.5 ${acc.frozen > 0 ? 'text-[var(--amber)] font-medium' : 'text-[var(--text-muted)]'}`}>
+                  {formatMoney(acc.frozen, acc.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)] font-sans">证券市值</div>
+                <div className="text-[var(--text-secondary)] mt-0.5">
+                  {formatMoney(acc.marketValue, acc.currency)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 mt-auto">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+              <span>其他独立市场（点击切入）</span>
+              <span className="font-mono-num">USD {fxRates.USD.toFixed(2)} · HKD {fxRates.HKD.toFixed(2)}</span>
+            </div>
+            {otherMarkets.map((m) => {
+              const otherAcc = portfolio.accounts[m];
+              const otherMeta = MARKET_META[m];
+              const totalOther = otherAcc.available + otherAcc.frozen + otherAcc.marketValue;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => void setActiveMarket(m)}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] px-3 py-2 flex items-center justify-between text-left cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                      style={{ backgroundColor: otherMeta.badgeBg, color: otherMeta.badgeText }}
+                    >
+                      {otherMeta.label}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      可用 {formatMoney(otherAcc.available, otherAcc.currency)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] font-mono-num">
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)] font-sans">可用现金</div>
-                      <div className="text-[var(--text-primary)] font-medium mt-0.5">
-                        {formatMoney(acc.available, acc.currency)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)] font-sans">挂单冻结</div>
-                      <div className={`mt-0.5 ${acc.frozen > 0 ? 'text-[var(--amber)] font-medium' : 'text-[var(--text-muted)]'}`}>
-                        {formatMoney(acc.frozen, acc.currency)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)] font-sans">证券市值</div>
-                      <div className="text-[var(--text-secondary)] mt-0.5">
-                        {formatMoney(acc.marketValue, acc.currency)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  <span className="text-xs font-bold font-mono-num text-[var(--text-primary)]">
+                    {formatMoney(totalOther, otherAcc.currency)}
+                  </span>
+                </button>
               );
             })}
+            <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-[var(--text-muted)]">
+              <span>三市场折合参考总资产</span>
+              <strong className="font-mono-num text-[var(--text-secondary)]">
+                {formatMoney(portfolio.totalEquityCny, 'CNY')}
+              </strong>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Positions Detail Table */}
+      {/* Positions Detail Table (Active Market Only) */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <h2 className="text-[13px] font-bold text-[var(--text-primary)]">持仓明细 ({positions.length})</h2>
+          <h2 className="text-[13px] font-bold text-[var(--text-primary)]">
+            {marketMeta.label}持仓明细 ({marketPositions.length})
+          </h2>
           <span className="text-[11px] text-[var(--text-muted)]">点击标的直达交易终端</span>
         </div>
 
@@ -408,29 +487,30 @@ export function PortfolioPage({
           <table className="w-full text-xs">
             <thead className="text-[10.5px] text-[var(--text-muted)] bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)]">
               <tr>
-                <th className="py-2 pl-4 pr-3 text-left font-semibold">股票名称 / 市场</th>
+                <th className="py-2 pl-4 pr-3 text-left font-semibold">股票名称 / 代码</th>
                 <th className="py-2 px-3 text-right font-semibold">总持仓 / 可卖</th>
                 <th className="py-2 px-3 text-right font-semibold">持仓成本</th>
                 <th className="py-2 px-3 text-right font-semibold">实时现价</th>
                 <th className="py-2 px-3 text-right font-semibold">持仓市值</th>
                 <th className="py-2 px-3 text-right font-semibold">浮动盈亏</th>
                 <th className="py-2 px-3 text-right font-semibold">今日盈亏</th>
-                <th className="py-2 px-3 text-right font-semibold">仓位占比</th>
+                <th className="py-2 px-3 text-right font-semibold">本市场仓位</th>
                 <th className="py-2 pl-3 pr-4 text-right font-semibold">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)] font-mono-num">
-              {positions.length === 0 ? (
+              {marketPositions.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-10 text-center font-sans text-[var(--text-muted)]">
-                    当前为空仓状态，前往「交易终端」或「行情大厅」买入你的第一笔仓位。
+                    当前{marketMeta.label}为空仓状态，前往「交易终端」或「行情大厅」买入你的第一笔{marketMeta.label}仓位。
                   </td>
                 </tr>
               ) : (
-                positions.map((pos) => {
+                marketPositions.map((pos) => {
                   const meta = MARKET_META[pos.market];
                   const up = pos.unrealizedPnl >= 0;
                   const todayUp = pos.todayPnl >= 0;
+                  const localWeight = localEquity > 0 ? (pos.marketValue / localEquity) * 100 : 0;
                   return (
                     <tr
                       key={pos.symbol}
@@ -484,12 +564,12 @@ export function PortfolioPage({
                             <div
                               className="h-full rounded-full"
                               style={{
-                                width: `${Math.min(100, pos.weightPercent)}%`,
-                                backgroundColor: isHistory ? 'var(--amber)' : 'var(--accent)',
+                                width: `${Math.min(100, localWeight)}%`,
+                                backgroundColor: isHistory ? 'var(--amber)' : marketMeta.accent,
                               }}
                             />
                           </div>
-                          <span>{pos.weightPercent.toFixed(1)}%</span>
+                          <span>{localWeight.toFixed(1)}%</span>
                         </div>
                       </td>
                       <td className="py-2.5 pl-3 pr-4 text-right font-sans">

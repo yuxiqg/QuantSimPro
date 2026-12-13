@@ -1078,7 +1078,7 @@ export class MockEngineClient implements IDataClient {
     return { ...found };
   }
 
-  async getKline(symbol: string, interval: KlineInterval, limit = 120): Promise<KlineBar[]> {
+  async getKline(symbol: string, interval: KlineInterval, limit = 1500): Promise<KlineBar[]> {
     const quote = this.stocks.get(symbol);
     if (!quote) throw new Error(`未找到股票代码：${symbol}`);
 
@@ -1552,7 +1552,7 @@ export class MockEngineClient implements IDataClient {
     };
   }
 
-  async getEquityCurve(range: EquityRange): Promise<EquityPoint[]> {
+  async getEquityCurve(range: EquityRange, market: MarketType | 'ALL' = 'ALL'): Promise<EquityPoint[]> {
     const summary = await this.getPortfolioSummary();
     const daysMap: Record<EquityRange, number> = {
       '7D': 7,
@@ -1562,8 +1562,14 @@ export class MockEngineClient implements IDataClient {
     };
     const days = daysMap[range];
     const points: EquityPoint[] = [];
-    const baseEq = summary.initialEquityCny;
-    const targetReturnPct = summary.totalPnlPercent;
+    const acc = market !== 'ALL' ? summary.accounts[market] : null;
+    const currentEq = acc ? roundMoney(acc.available + acc.frozen + acc.marketValue, 2) : summary.totalEquityCny;
+    const baseEq = acc ? acc.initialCapital : summary.initialEquityCny;
+    const targetReturnPct = acc
+      ? baseEq > 0
+        ? roundMoney(((currentEq - baseEq) / baseEq) * 100, 2)
+        : 0
+      : summary.totalPnlPercent;
     const now = Date.now();
 
     for (let i = 0; i < days; i++) {
@@ -1573,7 +1579,7 @@ export class MockEngineClient implements IDataClient {
       const wave = Math.sin(i * 0.45) * 1.15 + Math.cos(i * 0.22) * 0.65;
       const pRet = i === days - 1 ? targetReturnPct : roundMoney(targetReturnPct * progress + wave * progress, 2);
       const bRet = roundMoney(progress * 2.1 + Math.sin(i * 0.35 + 1) * 0.85, 2);
-      const val = i === days - 1 ? summary.totalEquityCny : roundMoney(baseEq * (1 + pRet / 100), 2);
+      const val = i === days - 1 ? currentEq : roundMoney(baseEq * (1 + pRet / 100), 2);
       points.push({
         date: dateStr,
         portfolioValue: val,

@@ -45,6 +45,7 @@ hiddenimports = [
     "app.schemas",
     "app.trading",
     "app.replay",
+    "app.histstore",
     "webview.platforms.winforms",
     "webview.platforms.edgechromium",
     "clr",

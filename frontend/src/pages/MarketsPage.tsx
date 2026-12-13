@@ -13,7 +13,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Sparkline } from '../components/Sparkline';
 import { useTerminalStore } from '../store/terminalView';
-import type { CatalogSortKey, MarketHighlights, MarketType, StockQuote } from '../types/domain';
+import type { CatalogSortKey, MarketHighlights, StockQuote } from '../types/domain';
 import {
   formatCompactVolume,
   formatMarketCap,
@@ -27,11 +27,12 @@ const PAGE_SIZE = 50;
 
 export function MarketsPage() {
   const {
+    activeMarket,
     directory,
     historyMode,
+    historyStoreStats,
     loadHistoryPage,
     quotes,
-    quoteOrder,
     priceFlash,
     watchlist,
     toggleWatchlist,
@@ -40,7 +41,7 @@ export function MarketsPage() {
   } = useTerminalStore();
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const [marketTab, setMarketTab] = useState<'ALL' | 'WATCH' | MarketType>('ALL');
+  const [viewTab, setViewTab] = useState<'MARKET' | 'WATCH'>('MARKET');
   const [keyword, setKeyword] = useState('');
   const [sortKey, setSortKey] = useState<CatalogSortKey>('changePercent');
   const [catalogError, setCatalogError] = useState('');
@@ -51,18 +52,28 @@ export function MarketsPage() {
 
   const [catalogItems, setCatalogItems] = useState<StockQuote[]>([]);
   const [catalogTotal, setCatalogTotal] = useState(0);
-  const [totalsByMarket, setTotalsByMarket] = useState<Record<MarketType, number> | null>(null);
   const [highlights, setHighlights] = useState<MarketHighlights | null>(null);
   const [loading, setLoading] = useState(false);
   const [searchResults, setSearchResults] = useState<StockQuote[] | null>(null);
   const [searching, setSearching] = useState(false);
 
-  const isSearchMode = keyword.trim().length > 0 && marketTab !== 'WATCH';
+  const marketMeta = MARKET_META[activeMarket];
+  const isSearchMode = keyword.trim().length > 0 && viewTab !== 'WATCH';
 
-  // Fetch paginated full-market catalog from backend
+  // Reset pagination & search state whenever global activeMarket changes
+  useEffect(() => {
+    setKeyword('');
+    setSearchResults(null);
+    setHighlights(null);
+    setCatalogTotal(0);
+    setPage(1);
+    setJumpInput('');
+  }, [activeMarket]);
+
+  // Fetch paginated current-market catalog from backend
   useEffect(() => {
     setCatalogError('');
-    if (marketTab === 'WATCH' || isSearchMode) {
+    if (viewTab === 'WATCH' || isSearchMode) {
       setLoading(false);
       return;
     }
@@ -70,7 +81,7 @@ export function MarketsPage() {
     setLoading(true);
     directory
       .getCatalog({
-        market: marketTab,
+        market: activeMarket,
         sort: sortKey,
         order: sortAsc ? 'asc' : 'desc',
         page,
@@ -79,9 +90,8 @@ export function MarketsPage() {
       })
       .then((res) => {
         if (cancelled) return;
-        setCatalogItems(res.items);
+        setCatalogItems(res.items.filter((item) => item.market === activeMarket));
         setCatalogTotal(res.total);
-        setTotalsByMarket(res.totalsByMarket);
         if (res.highlights) {
           setHighlights(res.highlights);
         }
@@ -100,12 +110,12 @@ export function MarketsPage() {
     return () => {
       cancelled = true;
     };
-  }, [marketTab, sortKey, sortAsc, page, isSearchMode, retry, historyMode ? quotes : null]);
+  }, [activeMarket, viewTab, sortKey, sortAsc, page, isSearchMode, retry, directory, mergeQuotes]);
 
-  // Full-market keyword search (220ms debounce)
+  // Current-market keyword search (220ms debounce)
   useEffect(() => {
     const trimmed = keyword.trim();
-    if (!trimmed || marketTab === 'WATCH') {
+    if (!trimmed || viewTab === 'WATCH') {
       setSearchResults(null);
       setSearching(false);
       return;
@@ -115,11 +125,12 @@ export function MarketsPage() {
     setSearching(true);
     const timer = window.setTimeout(() => {
       directory
-        .searchStocks(trimmed, marketTab)
+        .searchStocks(trimmed, activeMarket)
         .then((list) => {
           if (cancelled) return;
-          setSearchResults(list);
-          mergeQuotes(list);
+          const scoped = list.filter((item) => item.market === activeMarket);
+          setSearchResults(scoped);
+          mergeQuotes(scoped);
         })
         .catch(() => {
           if (!cancelled) setSearchResults([]);
@@ -133,15 +144,15 @@ export function MarketsPage() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [keyword, marketTab]);
+  }, [keyword, activeMarket, viewTab, directory, mergeQuotes]);
 
-  // Watchlist live quotes
+  // Current-market watchlist live quotes
   const watchlistRows = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return watchlist
       .map((s) => quotes[s])
       .filter((q): q is StockQuote => {
-        if (!q) return false;
+        if (!q || q.market !== activeMarket) return false;
         if (!kw) return true;
         return (
           q.symbol.toLowerCase().includes(kw) ||
@@ -154,11 +165,11 @@ export function MarketsPage() {
         const diff = a[sortKey] - b[sortKey];
         return sortAsc ? diff : -diff;
       });
-  }, [watchlist, quotes, keyword, sortKey, sortAsc]);
+  }, [watchlist, quotes, activeMarket, keyword, sortKey, sortAsc]);
 
   // Display rows (overlay live WS quotes when available)
   const displayRows = useMemo(() => {
-    if (marketTab === 'WATCH') return watchlistRows;
+    if (viewTab === 'WATCH') return watchlistRows;
     const base = isSearchMode ? searchResults ?? [] : catalogItems;
     const mapped = base.map((item) => {
       const live = quotes[item.symbol];
@@ -177,9 +188,9 @@ export function MarketsPage() {
       return [...mapped].sort((a, b) => (a[sortKey] - b[sortKey]) * (sortAsc ? 1 : -1));
     }
     return mapped;
-  }, [marketTab, watchlistRows, isSearchMode, searchResults, catalogItems, quotes, sortKey, sortAsc]);
+  }, [viewTab, watchlistRows, isSearchMode, searchResults, catalogItems, quotes, sortKey, sortAsc]);
 
-  const fallbackQuotes = marketTab === 'WATCH' ? watchlistRows : [];
+  const fallbackQuotes = viewTab === 'WATCH' ? watchlistRows : [];
   const topGainers = highlights?.gainers?.length
     ? highlights.gainers
     : [...fallbackQuotes].sort((a, b) => b.changePercent - a.changePercent).slice(0, 3);
@@ -191,9 +202,6 @@ export function MarketsPage() {
     : [...fallbackQuotes].sort((a, b) => b.turnover - a.turnover).slice(0, 3);
 
   const totalPages = Math.max(1, Math.ceil(catalogTotal / PAGE_SIZE));
-  const totalAll = totalsByMarket
-    ? totalsByMarket.CN + totalsByMarket.US + totalsByMarket.HK
-    : quoteOrder.length;
 
   const toggleSort = (key: CatalogSortKey) => {
     if (sortKey === key) {
@@ -205,11 +213,9 @@ export function MarketsPage() {
     setPage(1);
   };
 
-  const switchMarket = (tab: 'ALL' | 'WATCH' | MarketType) => {
-    if (tab === marketTab) return;
-    setMarketTab(tab);
-    setHighlights(null);
-    setCatalogTotal(0);
+  const switchView = (tab: 'MARKET' | 'WATCH') => {
+    if (tab === viewTab) return;
+    setViewTab(tab);
     setPage(1);
     setJumpInput('');
   };
@@ -229,15 +235,22 @@ export function MarketsPage() {
     return Array.from({ length: end - start + 1 }, (_, i) => start + i);
   }, [page, totalPages]);
 
-  const scopeLabel =
-    marketTab === 'ALL' ? (historyMode ? '已加载' : '全市场') : marketTab === 'WATCH' ? '自选' : MARKET_META[marketTab].label;
+  const scopeLabel = viewTab === 'WATCH' ? `${marketMeta.label}自选` : marketMeta.label;
 
   return (
     <div className="max-w-[1480px] w-full mx-auto p-4 space-y-3.5">
       {historyMode && (
         <div className="rounded-lg border border-[var(--amber-border)] bg-[var(--amber-soft)] px-3.5 py-2 flex flex-wrap justify-between items-center gap-3 text-xs">
           <span className="text-[var(--text-secondary)]">
-            <strong className="text-[var(--amber)]">三市场历史行情</strong> · 榜单按已加载的 A 股 / 美股 / 港股计算，搜索或点击右侧按钮可继续加载更多标的，成交额按收盘价与成交量估算。
+            <strong className="text-[var(--amber)]">{marketMeta.fullLabel}历史行情</strong> · 本地离线历史库已缓存{' '}
+            <strong className="font-mono-num text-[var(--text-primary)]">
+              {(historyStoreStats?.[activeMarket]?.symbols ?? 0).toLocaleString()}
+            </strong>{' '}
+            只{marketMeta.label}标的
+            {(historyStoreStats?.[activeMarket]?.symbols ?? 0) < 50
+              ? '（运行 backend/sync_history.py 可安全离线同步更多历史日线，零风控毫秒加载）'
+              : '（直查本地离线库，无风控限流风险）'}
+            。
           </span>
           <button
             disabled={loadingMore}
@@ -245,13 +258,13 @@ export function MarketsPage() {
             onClick={async () => {
               setLoadingMore(true);
               try {
-                await loadHistoryPage?.(marketTab === 'WATCH' ? 'ALL' : marketTab);
+                await loadHistoryPage?.(activeMarket);
               } finally {
                 setLoadingMore(false);
               }
             }}
           >
-            {loadingMore ? '正在读取历史行情…' : '加载更多股票'}
+            {loadingMore ? '正在读取历史行情…' : `在线补充更多${marketMeta.label}`}
           </button>
         </div>
       )}
@@ -329,7 +342,7 @@ export function MarketsPage() {
             <span className="text-[10.5px] text-[var(--text-muted)]">{scopeLabel}资金焦点</span>
           </div>
           <div className="space-y-1">
-            {!loading && !topActive.length && marketTab !== 'WATCH' && (
+            {!loading && !topActive.length && viewTab !== 'WATCH' && (
               <div className="text-xs text-[var(--text-muted)] py-2">成交额榜单暂不可用</div>
             )}
             {topActive.map((q) => (
@@ -360,27 +373,27 @@ export function MarketsPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'ALL', label: `全部 (${totalAll.toLocaleString()})` },
-                { id: 'CN', label: `A股 · 沪深京${totalsByMarket ? ` (${totalsByMarket.CN.toLocaleString()})` : ''}` },
-                { id: 'US', label: `美股 · US${totalsByMarket ? ` (${totalsByMarket.US.toLocaleString()})` : ''}` },
-                { id: 'HK', label: `港股 · HKEX${totalsByMarket ? ` (${totalsByMarket.HK.toLocaleString()})` : ''}` },
-                { id: 'WATCH', label: `我的自选 (${watchlist.length})` },
+                {
+                  id: 'MARKET',
+                  label: `${marketMeta.label}全部${catalogTotal > 0 ? ` (${catalogTotal.toLocaleString()})` : ''}`,
+                },
+                { id: 'WATCH', label: `${marketMeta.label}自选 (${watchlistRows.length})` },
               ] as const
             ).map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => switchMarket(tab.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                    marketTab === tab.id
-                      ? historyMode
-                        ? 'bg-[var(--amber)] text-[#090d14]'
-                        : 'bg-[var(--accent)] text-white'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              <button
+                key={tab.id}
+                onClick={() => switchView(tab.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  viewTab === tab.id
+                    ? historyMode
+                      ? 'bg-[var(--amber)] text-[#090d14]'
+                      : 'bg-[var(--accent)] text-white'
+                    : 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           <div className="flex items-center gap-2 h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] focus-within:border-[var(--accent)] w-full sm:w-72">
@@ -392,7 +405,11 @@ export function MarketsPage() {
             <input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder={historyMode ? '搜索三市场股票并载入历史行情（如 比亚迪、NVDA、腾讯）' : '全市场直搜任意代码 / 名称（如 比亚迪、BABA）'}
+              placeholder={
+                historyMode
+                  ? `搜索${marketMeta.label}历史行情（${marketMeta.searchPlaceholder}）`
+                  : `直搜${marketMeta.label}代码 / 名称（${marketMeta.searchPlaceholder}）`
+              }
               className="flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none min-w-0"
             />
             {keyword && (
@@ -409,7 +426,8 @@ export function MarketsPage() {
         {isSearchMode && (
           <div className="px-4 py-2 bg-[var(--accent-soft)] border-b border-[var(--border-subtle)] flex items-center justify-between text-xs">
             <span className="text-[var(--text-secondary)]">
-              {historyMode ? '历史行情' : '全市场'}搜索「<strong className="text-[var(--text-primary)]">{keyword.trim()}</strong>」找到{' '}
+              {marketMeta.label}
+              {historyMode ? '历史' : ''}搜索「<strong className="text-[var(--text-primary)]">{keyword.trim()}</strong>」找到{' '}
               <strong className="font-mono-num text-[var(--accent)]">{displayRows.length}</strong> 只匹配股票
             </span>
             <button onClick={() => setKeyword('')} className="text-[var(--accent)] hover:underline cursor-pointer">
@@ -490,11 +508,11 @@ export function MarketsPage() {
               {displayRows.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-[var(--text-muted)]">
-                    {marketTab === 'WATCH'
-                      ? '暂无自选股，可在行情榜单中点击星标添加关注'
+                    {viewTab === 'WATCH'
+                      ? `暂无${marketMeta.label}自选股，可在行情榜单中点击星标添加关注`
                       : searching || loading
                       ? '加载中...'
-                      : '未找到匹配的股票'}
+                      : `未找到匹配的${marketMeta.label}股票`}
                   </td>
                 </tr>
               ) : (
@@ -584,8 +602,8 @@ export function MarketsPage() {
           </table>
         </div>
 
-        {/* Full-Market Pagination Bar */}
-        {marketTab !== 'WATCH' && !isSearchMode && catalogTotal > PAGE_SIZE && (
+        {/* Current-Market Pagination Bar */}
+        {viewTab !== 'WATCH' && !isSearchMode && catalogTotal > PAGE_SIZE && (
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs">
             <div className="text-[var(--text-muted)] font-mono-num">
               共 <strong className="text-[var(--text-primary)]">{catalogTotal.toLocaleString()}</strong> 只真实股票 · 第{' '}

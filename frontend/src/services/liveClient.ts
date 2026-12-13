@@ -155,6 +155,10 @@ export class LiveApiClient implements IDataClient {
       body ? { method: 'POST', body: JSON.stringify(body) } : {});
   }
 
+  deleteReplay(id: string): Promise<void> {
+    return this.request('/api/v1/replays/' + encodeURIComponent(id), { method: 'DELETE' });
+  }
+
   expandReplay<T>(id: string, params: {query?: string; symbols?: string[]; page?:number}): Promise<T> {
     return this.request('/api/v1/replays/' + encodeURIComponent(id) + '/symbols',
       {method: 'POST', body: JSON.stringify(params)});
@@ -162,6 +166,36 @@ export class LiveApiClient implements IDataClient {
 
   replayBars(id: string, symbol: string, interval: KlineInterval): Promise<KlineBar[]> {
     return this.request('/api/v1/replays/' + encodeURIComponent(id) + '/bars?' + new URLSearchParams({symbol, interval}));
+  }
+
+  replayCatalog(
+    id: string,
+    params: {
+      market?: MarketType | 'ALL';
+      sort?: CatalogSortKey;
+      order?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+      highlights?: boolean;
+      q?: string;
+    } = {}
+  ): Promise<StockCatalogPage> {
+    const qs = new URLSearchParams();
+    if (params.market) qs.set('market', params.market);
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.order) qs.set('order', params.order);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params.highlights) qs.set('highlights', 'true');
+    if (params.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<StockCatalogPage>('/api/v1/replays/' + encodeURIComponent(id) + '/catalog' + suffix);
+  }
+
+  historyStoreStats(): Promise<
+    Record<MarketType, { symbols: number; bars: number; minDate: string; maxDate: string }>
+  > {
+    return this.request('/api/v1/history-store/stats');
   }
 
   async resetAccount(capital: Capital): Promise<PortfolioSummary> {
@@ -223,7 +257,7 @@ export class LiveApiClient implements IDataClient {
     return this.request<StockQuote>(`/api/v1/stocks/${encodeURIComponent(symbol)}/quote`);
   }
 
-  async getKline(symbol: string, interval: KlineInterval, limit = 120): Promise<KlineBar[]> {
+  async getKline(symbol: string, interval: KlineInterval, limit = 1500): Promise<KlineBar[]> {
     const qs = new URLSearchParams({ interval, limit: String(limit) });
     return this.request<KlineBar[]>(`/api/v1/stocks/${encodeURIComponent(symbol)}/kline?${qs.toString()}`);
   }
@@ -271,8 +305,10 @@ export class LiveApiClient implements IDataClient {
     return this.request<PositionItem[]>('/api/v1/portfolio/positions');
   }
 
-  async getEquityCurve(range: EquityRange): Promise<EquityPoint[]> {
-    return this.request<EquityPoint[]>(`/api/v1/portfolio/equity-curve?range=${range}`);
+  async getEquityCurve(range: EquityRange, market?: MarketType | 'ALL'): Promise<EquityPoint[]> {
+    const qs = new URLSearchParams({ range });
+    if (market) qs.set('market', market);
+    return this.request<EquityPoint[]>(`/api/v1/portfolio/equity-curve?${qs.toString()}`);
   }
 
   async getWatchlist(): Promise<string[]> {

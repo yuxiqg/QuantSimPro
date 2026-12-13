@@ -12,7 +12,69 @@ from urllib.parse import urlencode
 import certifi
 import httpx
 
+from . import histstore
 from .core import CURRENCY, NY, SH, D, Problem, day, missing, status, unavailable
+
+
+class ProviderGuard:
+    """Concurrency semaphore + minimum request spacing + exponential cooldown on 429/403/456."""
+
+    def __init__(self, name: str, *, max_concurrency: int, min_interval: float, base_cooldown: float = 15.0, max_cooldown: float = 180.0):
+        self.name = name
+        self.sem = asyncio.Semaphore(max_concurrency)
+        self.min_interval = min_interval
+        self.base_cooldown = base_cooldown
+        self.max_cooldown = max_cooldown
+        self._lock = asyncio.Lock()
+        self._next_at = 0.0
+        self._cooldown_until = 0.0
+        self._strikes = 0
+
+    def in_cooldown(self) -> bool:
+        return monotonic() < self._cooldown_until
+
+    def note_success(self) -> None:
+        self._strikes = 0
+
+    def note_rate_limit(self) -> None:
+        self._strikes = min(self._strikes + 1, 6)
+        delay = min(self.max_cooldown, self.base_cooldown * (2 ** (self._strikes - 1)))
+        self._cooldown_until = max(self._cooldown_until, monotonic() + delay)
+
+    async def call(self, coro_factory):
+        now_t = monotonic()
+        if now_t < self._cooldown_until:
+            wait_s = int(self._cooldown_until - now_t) + 1
+            raise unavailable(f"{self.name} 触发风控保护冷却中（约 {wait_s}s 后恢复）")
+        async with self.sem:
+            async with self._lock:
+                t = monotonic()
+                if t < self._next_at:
+                    await asyncio.sleep(self._next_at - t)
+                self._next_at = monotonic() + self.min_interval
+            try:
+                res = await coro_factory()
+                self.note_success()
+                return res
+            except httpx.HTTPStatusError as exc:
+                if exc.response is not None and exc.response.status_code in (403, 429, 456, 503):
+                    self.note_rate_limit()
+                raise
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
+                self.note_rate_limit()
+                raise
+
+
+def _provider_for_url(url: str) -> str:
+    if "yahoo.com" in url:
+        return "yahoo"
+    if "eastmoney.com" in url:
+        return "eastmoney"
+    if "sina" in url:
+        return "sina"
+    if "gtimg.cn" in url:
+        return "tencent"
+    return "default"
 
 DEFAULT = [
     "600519.SH",
@@ -42,6 +104,11 @@ INDICES = {
     "HSI.HK": "r_hkHSI",
 }
 BENCH = "000300.SH"
+BENCH_BY_MARKET = {
+    "CN": "000300.SH",
+    "US": "SPX.US",
+    "HK": "HSI.HK",
+}
 PATTERN = re.compile(r"(?:\d{6}\.(?:SH|SZ|BJ)|\d{5}\.HK|[A-Z][A-Z0-9.-]{0,14}\.US)\Z")
 STOCK = re.compile(
     r"(?:(?:60[0135]|68[89])\d{3}\.SH|(?:00[0-3]|30[01])\d{3}\.SZ|[489]\d{5}\.BJ|\d{5}\.HK|[A-Z][A-Z0-9.-]{0,14}\.US)\Z"
@@ -100,24 +167,42 @@ class Market:
         except (OSError, ValueError):
             ssl_verify = True
         self.http = httpx.AsyncClient(
-            timeout=5,
+            timeout=6,
             verify=ssl_verify,
             headers={
-                "User-Agent": "Mozilla/5.0",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
                 "Referer": "https://quote.eastmoney.com/",
             },
         )
+        self.guards = {
+            "yahoo": ProviderGuard("Yahoo", max_concurrency=2, min_interval=0.35, base_cooldown=20.0, max_cooldown=300.0),
+            "eastmoney": ProviderGuard("东方财富", max_concurrency=3, min_interval=0.20, base_cooldown=12.0, max_cooldown=180.0),
+            "sina": ProviderGuard("新浪行情", max_concurrency=3, min_interval=0.20, base_cooldown=15.0, max_cooldown=180.0),
+            "tencent": ProviderGuard("腾讯行情", max_concurrency=4, min_interval=0.12, base_cooldown=10.0, max_cooldown=120.0),
+            "default": ProviderGuard("行情源", max_concurrency=3, min_interval=0.20),
+        }
         self.lock = asyncio.Lock()
         self.cache = {}
         self.history = {}
         self.memo = {}
         self.secids = {}
 
+    async def _guarded_get(self, url, **kwargs):
+        guard = self.guards[_provider_for_url(url)]
+        async def do_get():
+            response = await self.http.get(url, **kwargs)
+            response.raise_for_status()
+            return response
+        return await guard.call(do_get)
+
     async def json(self, url, params):
         try:
-            response = await self.http.get(url + "?" + urlencode(params, safe=","))
-            response.raise_for_status()
+            response = await self._guarded_get(url + "?" + urlencode(params, safe=","))
             return response.json()
+        except Problem:
+            raise
         except (httpx.HTTPError, ValueError) as exc:
             raise unavailable() from exc
 
@@ -311,16 +396,15 @@ class Market:
             for start in range(0, len(needed), 60):
                 chunk = needed[start : start + 60]
                 try:
-                    res = await self.http.get(
+                    res = await self._guarded_get(
                         "https://qt.gtimg.cn/q=" + ",".join(map(ticker, chunk))
                     )
-                    res.raise_for_status()
                     rows = dict(
                         re.findall(
                             r'v_([\w.]+)="([^"]*)"', res.content.decode("gb18030")
                         )
                     )
-                except (httpx.HTTPError, UnicodeError):
+                except (Problem, httpx.HTTPError, UnicodeError):
                     rows = {}
 
                 async def load(s, row):
@@ -376,10 +460,9 @@ class Market:
         else:
             symbols = await self.dictionary(query)
             if not symbols:
-                response = await self.http.get(
+                response = await self._guarded_get(
                     "https://smartbox.gtimg.cn/s3/", params={"q": query, "t": "all"}
                 )
-                response.raise_for_status()
                 for suffix, code in re.findall(
                     r"(sh|sz|bj|us|hk)~([^~]+)~", response.text
                 ):
@@ -405,9 +488,9 @@ class Market:
             "1m": "5d",
             "5m": "1mo",
             "15m": "1mo",
-            "1h": "1y",
-            "1d": "5y",
-            "1w": "10y",
+            "1h": "2y",
+            "1d": "10y",
+            "1w": "max",
         }[interval]
         params = {
             "interval": {"1h": "60m", "1w": "1wk"}.get(interval, interval),
@@ -481,31 +564,65 @@ class Market:
         size = max(120, limit)
 
         async def fetch():
-            if region(symbol) == "US":
+            mkt = region(symbol)
+            if mkt == "US":
                 try:
-                    return await self.yahoo_bars(symbol, interval, size)
+                    rows = await self.yahoo_bars(symbol, interval, size)
                 except Problem:
-                    return await east_bars()
-            try:
-                return await east_bars()
-            except Problem as exc:
-                if exc.code == "SYMBOL_NOT_FOUND":
-                    raise
-                return await self.yahoo_bars(symbol, interval, size)
+                    rows = await east_bars()
+            else:
+                try:
+                    rows = await east_bars()
+                except Problem as exc:
+                    if exc.code == "SYMBOL_NOT_FOUND":
+                        raise
+                    rows = await self.yahoo_bars(symbol, interval, size)
+            if interval == "1d" and rows:
+                try:
+                    cached_q = self.cache.get(symbol)
+                    q_meta = cached_q[1] if cached_q else None
+                    daily_tuples = [
+                        (
+                            datetime.fromtimestamp(int(r["time"]), UTC).date().isoformat(),
+                            float(r["open"]),
+                            float(r["high"]),
+                            float(r["low"]),
+                            float(r["close"]),
+                            int(r["volume"]),
+                        )
+                        for r in rows
+                    ]
+                    await histstore.upsert_daily_bars(
+                        symbol,
+                        mkt,
+                        daily_tuples,
+                        name=q_meta["name"] if q_meta else None,
+                        lot=q_meta["lotSize"] if q_meta else None,
+                        sector=q_meta.get("sector", "") if q_meta else "",
+                    )
+                except Exception:
+                    pass
+            return rows
 
-        rows = await self.cached(
-            ("bars", symbol, interval, size),
-            60 if interval in ("1d", "1w") else 10,
-            fetch,
-        )
-        return rows[-limit:]
+        try:
+            rows = await self.cached(
+                ("bars", symbol, interval, size),
+                120 if interval in ("1d", "1w") else 15,
+                fetch,
+            )
+            return rows[-limit:]
+        except Problem:
+            if interval == "1d":
+                local = await histstore.load_daily_kline(symbol, limit)
+                if local:
+                    return local
+            raise
 
     async def hk_best_prices(self, symbol):
-        response = await self.http.get(
+        response = await self._guarded_get(
             "https://hq.sinajs.cn/list=rt_hk" + symbol.split(".")[0],
             headers={"Referer": "https://finance.sina.com.cn/"},
         )
-        response.raise_for_status()
         match = re.search(r'"([^"]+)"', response.content.decode("gb18030"))
         fields = match.group(1).split(",") if match else []
         if len(fields) < 19:
@@ -598,7 +715,8 @@ class Market:
                 "tradeFeedAvailable": bool(tape.get("data")),
             }
 
-        return await self.cached(("book", symbol), 2, fetch)
+        ttl = 60 if status(region(symbol)) == "CLOSED" else 3
+        return await self.cached(("book", symbol), ttl, fetch)
 
     async def indices(self):
         quotes = await self.batch(INDICES)
@@ -621,19 +739,20 @@ class Market:
 
     async def _sina_json(self, url, params):
         try:
-            response = await self.http.get(
+            response = await self._guarded_get(
                 url,
                 params=params,
                 headers={"Referer": "https://finance.sina.com.cn/"},
             )
-            response.raise_for_status()
             return response.json()
+        except Problem:
+            raise
         except (httpx.HTTPError, ValueError) as exc:
             raise unavailable("全市场行情榜单暂不可用") from exc
 
     async def _sina_us_page(self, page, page_size, sort_key, asc):
         try:
-            response = await self.http.get(
+            response = await self._guarded_get(
                 "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/cb/US_CategoryService.getList",
                 params={
                     "page": page,
@@ -644,11 +763,12 @@ class Market:
                 },
                 headers={"Referer": "https://finance.sina.com.cn/"},
             )
-            response.raise_for_status()
             match = re.search(r"cb\((.*)\)", response.text, re.DOTALL)
             if not match:
                 raise unavailable("美股全市场榜单解析失败")
             return json.loads(match.group(1))
+        except Problem:
+            raise
         except (httpx.HTTPError, ValueError) as exc:
             raise unavailable("美股全市场榜单暂不可用") from exc
 

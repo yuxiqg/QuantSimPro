@@ -43,8 +43,8 @@ export function CapitalFields({ value, change }: { value: Capital; change: (c: C
 }
 
 export function DepositModal({ close }: { close: () => void }) {
-  const { deposit, portfolio, quotes, activeSymbol, historyMode } = useTerminalStore();
-  const [market, setMarket] = useState<MarketType>(quotes[activeSymbol]?.market ?? 'CN');
+  const { activeMarket, deposit, portfolio, historyMode } = useTerminalStore();
+  const [market, setMarket] = useState<MarketType>(activeMarket);
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

@@ -9,9 +9,9 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 
 from .auth import claims
-from .core import Problem
+from .core import Problem, status
 from .db import Order, Position, User, transaction
-from .market import BENCH, INDICES, STOCK
+from .market import BENCH_BY_MARKET, INDICES, STOCK, region
 from .portfolio import valuation
 from .trading import match
 
@@ -130,7 +130,10 @@ class Hub:
                 await self.tick()
             except Exception:
                 log.exception("行情轮询失败")
-            await asyncio.sleep(max(0.1, 2.5 - (monotonic() - start)))
+            # Slow down automatically when all watched markets are closed to prevent unnecessary upstream traffic.
+            any_active = any(status(m) != "CLOSED" for m in ("CN", "US", "HK"))
+            target_sleep = 3.0 if any_active else 30.0
+            await asyncio.sleep(max(0.2, target_sleep - (monotonic() - start)))
 
     async def snapshots(self):
         while True:
@@ -139,7 +142,7 @@ class Hub:
                     users = list(await db.scalars(select(User.id)))
                     held_symbols = list(await db.scalars(select(Position.symbol).distinct()))
                 prefetched = await self.market.batch(
-                    [*held_symbols, BENCH], partial=True
+                    [*held_symbols, *BENCH_BY_MARKET.values()], partial=True
                 )
                 for user in users:
                     try:

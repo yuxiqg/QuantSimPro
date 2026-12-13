@@ -1,7 +1,7 @@
 import { XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { useTerminalStore } from '../store/terminalView';
-import type { MarketType, OrderStatus } from '../types/domain';
+import type { OrderStatus } from '../types/domain';
 import { formatDateTimeShort, formatMoney, formatPrice, MARKET_META } from '../utils/finance';
 
 const STATUS_BADGE: Record<OrderStatus, { label: string; className: string }> = {
@@ -12,66 +12,50 @@ const STATUS_BADGE: Record<OrderStatus, { label: string; className: string }> = 
 };
 
 export function OrdersPage() {
-  const { orders, trades, cashFlows, portfolio, fxRates, cancelOrder, selectSymbol } =
-    useTerminalStore();
+  const { activeMarket, orders, trades, cashFlows, portfolio, cancelOrder, selectSymbol } = useTerminalStore();
   const [subTab, setSubTab] = useState<'orders' | 'trades' | 'cashflows'>('orders');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'ALL'>('ALL');
-  const [marketFilter, setMarketFilter] = useState<MarketType | 'ALL'>('ALL');
 
-  const filteredOrders = orders.filter((o) => {
-    if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
-    if (marketFilter !== 'ALL' && o.market !== marketFilter) return false;
-    return true;
-  });
+  const marketMeta = MARKET_META[activeMarket];
+  const marketOrders = orders.filter((o) => o.market === activeMarket);
+  const filteredOrders = marketOrders.filter((o) => statusFilter === 'ALL' || o.status === statusFilter);
+  const filteredTrades = trades.filter((t) => t.market === activeMarket);
+  const filteredFlows = cashFlows.filter((cf) => cf.currency === marketMeta.currency);
 
-  const filteredTrades = trades.filter((t) => marketFilter === 'ALL' || t.market === marketFilter);
-  const filteredFlows = cashFlows.filter((cf) => {
-    if (marketFilter === 'ALL') return true;
-    return cf.currency === MARKET_META[marketFilter].currency;
-  });
-
-  const pendingCount = orders.filter((o) => o.status === 'PENDING').length;
-  const totalFrozenCny = portfolio
-    ? (['CN', 'US', 'HK'] as MarketType[]).reduce(
-        (sum, m) => sum + portfolio.accounts[m].frozen * fxRates[portfolio.accounts[m].currency],
-        0
-      )
-    : 0;
-  const totalFeesCny = trades.reduce((sum, t) => sum + t.fee * fxRates[t.currency], 0);
-  const tradesByMkt = {
-    CN: trades.filter((t) => t.market === 'CN').length,
-    US: trades.filter((t) => t.market === 'US').length,
-    HK: trades.filter((t) => t.market === 'HK').length,
-  };
+  const pendingCount = marketOrders.filter((o) => o.status === 'PENDING').length;
+  const frozenLocal = portfolio?.accounts[activeMarket]?.frozen ?? 0;
+  const totalFeesLocal = filteredTrades.reduce((sum, t) => sum + t.fee, 0);
+  const buyCount = filteredTrades.filter((t) => t.side === 'BUY').length;
+  const sellCount = filteredTrades.filter((t) => t.side === 'SELL').length;
 
   return (
     <div className="max-w-[1480px] w-full mx-auto p-4 space-y-3.5">
-      {/* Top 3 Summary KPI Cards */}
+      {/* Top 3 Summary KPI Cards (Active Market Scoped) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">待成交挂单</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}待成交挂单</div>
           <div className="text-[22px] font-bold font-mono-num text-[var(--amber)] mt-1">{pendingCount} 笔</div>
           <div className="text-[11px] text-[var(--text-muted)] font-mono-num mt-1">
-            冻结资金折合 {formatMoney(totalFrozenCny, 'CNY')}
+            冻结资金 {formatMoney(frozenLocal, marketMeta.currency)}
           </div>
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">累计成交笔数</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}累计成交笔数</div>
           <div className="text-[22px] font-bold font-mono-num text-[var(--text-primary)] mt-1">
-            {trades.length} 笔
+            {filteredTrades.length} 笔
           </div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1">
-            A股 {tradesByMkt.CN} · 美股 {tradesByMkt.US} · 港股 {tradesByMkt.HK}
+            买入 {buyCount} 笔 · 卖出 {sellCount} 笔
           </div>
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[11px] text-[var(--text-muted)]">累计佣金 / 税费（折合 CNY）</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{marketMeta.label}累计佣金 / 税费 ({marketMeta.currency})</div>
           <div className="text-[22px] font-bold font-mono-num text-[var(--text-primary)] mt-1">
-            {formatMoney(totalFeesCny, 'CNY')}
+            {formatMoney(totalFeesLocal, marketMeta.currency)}
           </div>
-          <div className="text-[11px] text-[var(--text-muted)] mt-1">按三市场真实费率模型计算</div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1">按{marketMeta.label}真实费率模型计算</div>
         </div>
       </div>
 
@@ -87,7 +71,7 @@ export function OrdersPage() {
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              全部委托 ({orders.length})
+              {marketMeta.label}委托 ({marketOrders.length})
             </button>
             <button
               onClick={() => setSubTab('trades')}
@@ -97,7 +81,7 @@ export function OrdersPage() {
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              成交明细 ({trades.length})
+              成交明细 ({filteredTrades.length})
             </button>
             <button
               onClick={() => setSubTab('cashflows')}
@@ -107,45 +91,27 @@ export function OrdersPage() {
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              资金流水 ({cashFlows.length})
+              资金流水 ({filteredFlows.length})
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {subTab === 'orders' && (
-              <div className="flex items-center gap-1 text-[11px]">
-                {(['ALL', 'PENDING', 'FILLED', 'CANCELLED'] as const).map((st) => (
-                  <button
-                    key={st}
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-2 py-1 rounded cursor-pointer transition-colors ${
-                      statusFilter === st
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {st === 'ALL' ? '全部状态' : STATUS_BADGE[st].label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="flex items-center gap-1">
-              {(['ALL', 'CN', 'US', 'HK'] as const).map((m) => (
+          {subTab === 'orders' && (
+            <div className="flex items-center gap-1 text-[11px]">
+              {(['ALL', 'PENDING', 'FILLED', 'CANCELLED'] as const).map((st) => (
                 <button
-                  key={m}
-                  onClick={() => setMarketFilter(m)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                    marketFilter === m
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  key={st}
+                  onClick={() => setStatusFilter(st)}
+                  className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                    statusFilter === st
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {m === 'ALL' ? '全部市场' : MARKET_META[m].label}
+                  {st === 'ALL' ? '全部状态' : STATUS_BADGE[st].label}
                 </button>
               ))}
             </div>
-          </div>
+          )}
         </div>
 
         <div className="overflow-x-auto">

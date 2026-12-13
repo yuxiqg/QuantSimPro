@@ -74,6 +74,7 @@ export type Game = Save & {
   cancelled: Ticket[];
   events: Entry[];
   curve: Record<string, [number, number]>;
+  marketCurve?: Partial<Record<MarketType, Record<string, [number, number]>>>;
 };
 
 export const currencies: Record<MarketType, CurrencyType> = { CN: 'CNY', US: 'USD', HK: 'HKD' };
@@ -165,7 +166,7 @@ export function historicalCatalog(
   };
 }
 
-export function ledger(game: Game, fxRates: FxRates, range: EquityRange) {
+export function ledger(game: Game, fxRates: FxRates, range: EquityRange, market?: MarketType) {
   const { clock } = game;
   const names = new Map(game.stocks.map((s) => [s.symbol, s.name]));
   const orders: OrderRecord[] = [];
@@ -331,7 +332,16 @@ export function ledger(game: Game, fxRates: FxRates, range: EquityRange) {
   };
 
   const days = { '7D': 7, '1M': 30, '3M': 90, ALL: Infinity }[range];
-  const equityCurve: EquityPoint[] = points
+  const curveSource = market
+    ? Object.entries({
+        ...(game.marketCurve?.[market] ?? {}),
+        [day]: [
+          round(accounts[market].available + accounts[market].frozen + accounts[market].marketValue),
+          round(accounts[market].initialCapital),
+        ] as [number, number],
+      }).sort(([a], [b]) => a.localeCompare(b))
+    : points;
+  const equityCurve: EquityPoint[] = curveSource
     .filter(([date]) => Date.parse(day) - Date.parse(date) < days * 86400000)
     .map(([date, [value, capital]]) => ({
       date,

@@ -10,42 +10,74 @@ export const MARKET_META: Record<
   MarketType,
   {
     label: string;
+    fullLabel: string;
     shortLabel: string;
     currency: CurrencyType;
+    accent: string;
+    accentSoft: string;
+    accentBorder: string;
     badgeBg: string;
     badgeText: string;
+    defaultSymbol: string;
+    searchPlaceholder: string;
     tRule: string;
     hoursDesc: string;
   }
 > = {
   CN: {
     label: 'A股',
+    fullLabel: 'A股市场',
     shortLabel: '沪深',
     currency: 'CNY',
+    accent: '#f04452',
+    accentSoft: 'rgba(240, 68, 82, 0.14)',
+    accentBorder: 'rgba(240, 68, 82, 0.45)',
     badgeBg: 'rgba(239, 68, 68, 0.14)',
     badgeText: '#f87171',
+    defaultSymbol: '600519.SH',
+    searchPlaceholder: '如 600519、贵州茅台、宁德时代',
     tRule: 'T+1 · 100股起买',
     hoursDesc: '09:30-11:30 / 13:00-15:00 (北京时间)',
   },
   US: {
     label: '美股',
+    fullLabel: '美股市场',
     shortLabel: '美股',
     currency: 'USD',
+    accent: '#3b82f6',
+    accentSoft: 'rgba(59, 130, 246, 0.15)',
+    accentBorder: 'rgba(59, 130, 246, 0.48)',
     badgeBg: 'rgba(59, 130, 246, 0.15)',
     badgeText: '#60a5fa',
+    defaultSymbol: 'NVDA.US',
+    searchPlaceholder: '如 NVDA、AAPL、英伟达、特斯拉',
     tRule: 'T+0 · 1股起买',
     hoursDesc: '21:30-04:00 (北京时间)',
   },
   HK: {
     label: '港股',
+    fullLabel: '港股市场',
     shortLabel: '港股',
     currency: 'HKD',
+    accent: '#a855f7',
+    accentSoft: 'rgba(168, 85, 247, 0.15)',
+    accentBorder: 'rgba(168, 85, 247, 0.48)',
     badgeBg: 'rgba(168, 85, 247, 0.15)',
     badgeText: '#c084fc',
+    defaultSymbol: '03690.HK',
+    searchPlaceholder: '如 00700、03690、腾讯、美团',
     tRule: 'T+0 · 按手买卖',
     hoursDesc: '09:30-12:00 / 13:00-16:00 (北京时间)',
   },
 };
+
+export function inferMarketFromSymbol(symbol: string, fallback: MarketType = 'CN'): MarketType {
+  const upper = symbol.toUpperCase();
+  if (upper.endsWith('.US')) return 'US';
+  if (upper.endsWith('.HK')) return 'HK';
+  if (upper.endsWith('.SH') || upper.endsWith('.SZ') || upper.endsWith('.BJ')) return 'CN';
+  return fallback;
+}
 
 export const STATUS_META: Record<MarketStatus, { label: string; dotClass: string }> = {
   OPEN: { label: '交易中', dotClass: 'bg-emerald-400 animate-pulse' },

@@ -8,6 +8,7 @@ import httpx
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ.setdefault("JWT_SECRET", os.urandom(32).hex())
 
+from app import histstore
 from app.db import Base, engine
 from app.main import app
 
@@ -24,6 +25,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.url.database, ":memory:")
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+        await histstore.reset_store_for_tests()
         self.addAsyncCleanup(engine.dispose)
         self.api = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/")
         self.addAsyncCleanup(self.api.aclose)
@@ -179,3 +181,85 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(res.status_code, 400)
         self.assertIn("日线", res.json()["error"]["message"])
+
+    async def test_delete_replay_and_market_equity_curve(self):
+        await self.create()
+        self.assertIn("marketCurve", self.game)
+        self.assertEqual(self.game["marketCurve"]["CN"]["2024-01-04"], [25000.0, 25000.0])
+        self.assertEqual(self.game["marketCurve"]["US"]["2024-01-04"], [0.0, 0.0])
+
+        # Live per-market equity curve tracks CN and US independently in local currency
+        await self.api.post("portfolio/deposit", json={"market": "US", "amount": 500})
+        with patch("app.main.feed.batch", return_value={}):
+            cn_curve = (await self.api.get("portfolio/equity-curve?range=7D&market=CN")).json()
+            us_curve = (await self.api.get("portfolio/equity-curve?range=7D&market=US")).json()
+        self.assertEqual(cn_curve[-1]["portfolioValue"], 1234.0)
+        self.assertEqual(us_curve[-1]["portfolioValue"], 500.0)
+
+        # Another user cannot delete alpha's replay
+        alpha_auth = self.api.headers["Authorization"]
+        await self.register("gamma")
+        self.assertEqual((await self.api.delete(self.url)).status_code, 404)
+
+        # Owner deletes replay cleanly
+        self.api.headers["Authorization"] = alpha_auth
+        self.assertEqual((await self.api.delete(self.url)).status_code, 204)
+        self.assertEqual((await self.api.get(self.url)).status_code, 404)
+        self.assertEqual((await self.api.get("replays")).json(), [])
+
+    async def test_local_history_store_powers_replay_catalog_without_future_leak(self):
+        # Populate local offline SQLite store with 2 CN stocks and 1 US stock
+        await histstore.upsert_daily_bars(
+            "000858.SZ",
+            "CN",
+            [
+                ("2024-01-03", 130.0, 132.0, 129.0, 131.0, 50000),
+                ("2024-01-04", 131.0, 136.0, 130.5, 135.0, 80000),
+                ("2024-01-05", 135.0, 200.0, 134.0, 199.0, 90000),  # future bar on 01-05 must NOT leak at 01-04
+            ],
+            name="五粮液",
+            lot=100,
+        )
+        await histstore.upsert_daily_bars(
+            "600036.SH",
+            "CN",
+            [
+                ("2024-01-03", 30.0, 30.5, 29.8, 30.0, 40000),
+                ("2024-01-04", 30.0, 30.2, 29.0, 29.4, 60000),
+            ],
+            name="招商银行",
+            lot=100,
+        )
+        await histstore.upsert_daily_bars(
+            "NVDA.US",
+            "US",
+            [
+                ("2024-01-03", 48.0, 49.0, 47.5, 48.5, 100000),
+                ("2024-01-04", 48.5, 50.0, 48.0, 49.8, 120000),
+            ],
+            name="英伟达",
+            lot=1,
+        )
+
+        stats = (await self.api.get("history-store/stats")).json()
+        self.assertEqual(stats["CN"]["symbols"], 2)
+        self.assertEqual(stats["US"]["symbols"], 1)
+
+        await self.create()  # clock is 2024-01-04
+        cat = (await self.api.get(self.url + "/catalog?market=CN&highlights=true")).json()
+        self.assertEqual(cat["total"], 2)
+        syms = [it["symbol"] for it in cat["items"]]
+        self.assertEqual(syms, ["000858.SZ", "600036.SH"])
+        # Confirm 000858.SZ reflects 2024-01-04 close (135.0), NOT future 2024-01-05 (199.0)
+        self.assertEqual(cat["items"][0]["price"], 135.0)
+        self.assertEqual(cat["items"][0]["prevClose"], 131.0)
+        self.assertIsNotNone(cat["highlights"])
+
+        # Expanding 000858.SZ uses local SQLite store with ZERO upstream network calls
+        with patch("app.main.feed.yahoo_bars", side_effect=AssertionError("should not call upstream")), patch(
+            "app.main.feed.kline", side_effect=AssertionError("should not call upstream")
+        ):
+            res = await self.api.post(self.url + "/symbols", json={"symbols": ["000858.SZ"]})
+        self.assertEqual(res.status_code, 200, res.text)
+        expanded = next(s for s in res.json()["snapshot"]["stocks"] if s["symbol"] == "000858.SZ")
+        self.assertEqual(expanded["bars"][-1]["close"], 135.0)

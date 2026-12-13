@@ -6,11 +6,12 @@ from bisect import bisect_right
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
+from . import histstore
 from .auth import Money, UserID
 from .core import CURRENCY, FX, NY, SH, D, Problem, money, now
 from .db import Replay, transaction, uid
@@ -86,6 +87,12 @@ def normalize(state):
         state["cash"] = {m: D(str(state["cash"].get(m, 0))) for m in MARKETS}
         state["capital"] = {m: D(str(state["capital"].get(m, 0))) for m in MARKETS}
     state["market"] = "ALL"
+    mc = state.get("marketCurve")
+    if not isinstance(mc, dict):
+        state["marketCurve"] = {m: {} for m in MARKETS}
+    else:
+        for m in MARKETS:
+            mc.setdefault(m, {})
     return state
 
 
@@ -99,11 +106,21 @@ async def history(feed, symbol, start, interval):
         reject("请选择已经开始交易的历史日期")
     if minute and (today.date() - start).days > 30:
         reject("分钟历史通常只覆盖近期交易日，请切换日线或选择更近日期")
+
+    # Fast zero-network path: read daily history directly from local SQLite store when available.
+    if not minute:
+        try:
+            local_series = await histstore.load_replay_series(symbol, start)
+            if local_series is not None:
+                return local_series
+        except Exception:
+            pass
+
     end = min(today, lower + timedelta(days=7)) if minute else today
 
     async def fetch():
-        # Daily series include warm-up history. Minute providers limit each request to a week.
-        begin = lower - timedelta(days=0 if minute else 260)
+        # Daily series include multi-year warm-up history. Minute providers limit each request to a week.
+        begin = lower - timedelta(days=0 if minute else 1825)
         try:
             return await feed.yahoo_bars(
                 symbol, interval, 30000, period=(int(begin.timestamp()), int(end.timestamp()))
@@ -156,8 +173,23 @@ async def history(feed, symbol, start, interval):
         if market == "HK":
             reject("无法确认港股每手股数，请稍后重试")
         name, lot = symbol, 100 if market == "CN" else 1
-    keys = keys[max(0, first - 180):]
+    all_keys = keys
+    keys = keys[max(0, first - (180 if minute else 1250)):]
     result = {"name": name, "lot": lot, "times": keys, "bars": [bars[t] for t in keys]}
+    if not minute and all_keys:
+        try:
+            await histstore.upsert_daily_bars(
+                symbol,
+                market,
+                [
+                    (k, float(bars[k][0]), float(bars[k][1]), float(bars[k][2]), float(bars[k][3]), int(bars[k][4]))
+                    for k in all_keys
+                ],
+                name=name,
+                lot=lot,
+            )
+        except Exception:
+            pass
     if minute:
         async def daily_bars():
             since = lower - timedelta(days=900)
@@ -300,13 +332,18 @@ def summary(row, state):
 
 
 def record_value(state, tape):
-    equity_cny = sum((D(state["cash"][m]) * FX[CURRENCY[m]] for m in MARKETS), D(0))
+    equity_by_market = {m: D(state["cash"][m]) for m in MARKETS}
     for symbol, pos in state["positions"].items():
         point = current(tape["series"][symbol], state["clock"])
         if point and pos["qty"]:
             market = region(symbol)
-            equity_cny += money(D(point[1][3]) * pos["qty"]) * FX[CURRENCY[market]]
-    state.setdefault("curve", {})[state["clock"][:10]] = [float(money(equity_cny)), float(total_capital_cny(state))]
+            equity_by_market[market] += money(D(point[1][3]) * pos["qty"])
+    equity_cny = sum((equity_by_market[m] * FX[CURRENCY[m]] for m in MARKETS), D(0))
+    day_key = state["clock"][:10]
+    state.setdefault("curve", {})[day_key] = [float(money(equity_cny)), float(total_capital_cny(state))]
+    mc = state.setdefault("marketCurve", {m: {} for m in MARKETS})
+    for m in MARKETS:
+        mc.setdefault(m, {})[day_key] = [float(money(equity_by_market[m])), float(money(D(state["capital"][m])))]
 
 
 def aggregate(rows):
@@ -315,7 +352,7 @@ def aggregate(rows):
             "volume": sum(b[4] for b in rows)}
 
 
-def chart_rows(series, end, count=180):
+def chart_rows(series, end, count=1500):
     bars = []
     for i in range(max(0, end - count), end):
         op, hi, lo, cl, vol = series["bars"][i]
@@ -373,6 +410,7 @@ def snapshot(row, state, tape):
         "cancelled": [{**o, "market": region(o["symbol"]), "price": D(o["price"]), "reserved": D(o["reserved"])}
                       for o in state.get("cancelled", [])],
         "curve": state.get("curve", {}),
+        "marketCurve": state.get("marketCurve", {m: {} for m in MARKETS}),
         "events": [{**e, "market": e.get("market") or (region(e["symbol"]) if e.get("symbol") else "CN"),
                     "price": D(e["price"]), "fee": D(e["fee"]), "amount": D(e["amount"]),
                     "requested": D(e.get("requested", e["price"]))}
@@ -439,7 +477,7 @@ async def chart_at(feed, state, series, symbol, interval):
             offset = 30 if width == 60 and market != "HK" else 0
             dt -= timedelta(minutes=(dt.minute - offset) % width)
         groups.setdefault(int(dt.timestamp()), []).append(visible[key])
-    return [{"time": t, **aggregate(items)} for t, items in list(groups.items())[-180:]]
+    return [{"time": t, **aggregate(items)} for t, items in list(groups.items())[-1500:]]
 
 
 def routes(feed):
@@ -491,6 +529,118 @@ def routes(feed):
             row = await get_replay(db, user, replay_id)
         return snapshot(row, *unpack(row))
 
+    @api.delete("/{replay_id}", status_code=204)
+    async def remove(replay_id: str, user: UserID):
+        async with transaction(True, user) as db:
+            row = await get_replay(db, user, replay_id)
+            await db.delete(row)
+
+    @api.get("/{replay_id}/catalog")
+    async def catalog(
+        replay_id: str,
+        user: UserID,
+        market: Literal["ALL", "CN", "US", "HK"] = "ALL",
+        sort: Literal["turnover", "changePercent", "volume", "marketCap", "price"] = "changePercent",
+        order: Literal["asc", "desc"] = "desc",
+        page: Annotated[int, Query(ge=1)] = 1,
+        pageSize: Annotated[int, Query(ge=1, le=100)] = 50,
+        highlights: bool = False,
+        q: Annotated[str, Query(max_length=80)] = "",
+    ):
+        async with transaction() as db:
+            row = await get_replay(db, user, replay_id)
+        state, tape = unpack(row)
+        clock = state["clock"]
+        as_of_day = clock[:10]
+
+        # Build quotes for symbols already loaded inside the replay tape as fallback/overlay.
+        tape_quotes = {}
+        totals_tape = {"CN": 0, "US": 0, "HK": 0}
+        kw = q.strip().upper()
+        for sym, series in tape["series"].items():
+            mkt = region(sym)
+            end = bisect_right(series["times"], clock)
+            if end <= 0:
+                continue
+            totals_tape[mkt] += 1
+            if market != "ALL" and mkt != market:
+                continue
+            if kw and kw not in sym.upper() and kw not in str(series.get("name", "")).upper():
+                continue
+            bar = series["bars"][end - 1]
+            op, hi, lo, cl, vol = float(bar[0]), float(bar[1]), float(bar[2]), float(bar[3]), int(bar[4])
+            prev_c = float(series["bars"][end - 2][3]) if end > 1 else op
+            chg = cl - prev_c
+            chg_pct = (chg / prev_c * 100.0) if prev_c > 0 else 0.0
+            tradable = series["times"][end - 1] == clock and vol > 0
+            tape_quotes[sym] = {
+                "symbol": sym,
+                "code": sym.split(".")[0],
+                "name": series.get("name") or sym,
+                "enName": "",
+                "market": mkt,
+                "currency": CURRENCY[mkt],
+                "sector": "历史行情",
+                "price": cl,
+                "prevClose": prev_c,
+                "open": op,
+                "high": hi,
+                "low": lo,
+                "change": round(chg, 4),
+                "changePercent": round(chg_pct, 2),
+                "volume": vol,
+                "turnover": round(cl * vol, 2),
+                "marketCap": 0.0,
+                "peRatio": 0.0,
+                "lotSize": int(series.get("lot") or (1 if mkt == "US" else 100)),
+                "priceLimitPct": None,
+                "tPlus": 1 if mkt == "CN" else 0,
+                "status": "OPEN" if tradable else "CLOSED",
+                "sparkline": [float(b[3]) for b in series["bars"][max(0, end - 30) : end]],
+                "updatedAt": as_of_day + ("T15:00:00" if mkt == "CN" else "T16:00:00"),
+            }
+
+        # Query local SQLite full-market cross-section at `as_of_day`.
+        local_page = await histstore.cross_section(
+            market,
+            as_of_day,
+            query=q,
+            sort=sort,
+            order=order,
+            page=page,
+            page_size=pageSize,
+            include_highlights=highlights,
+        )
+        # If local store has richer coverage than the replay tape, serve directly from local store
+        # (with any tape-only symbols appended on page 1 if missing).
+        if local_page["total"] >= len(tape_quotes) and local_page["total"] > 0:
+            return local_page
+
+        rows = list(tape_quotes.values())
+        reverse = order != "asc"
+        rows.sort(key=lambda item: item[sort], reverse=reverse)
+        start_i = (page - 1) * pageSize
+        hl = None
+        if highlights and rows:
+            pool = [r for r in rows if r["volume"] > 0] or rows
+            hl = {
+                "gainers": sorted(pool, key=lambda r: r["changePercent"], reverse=True)[:3],
+                "losers": sorted(pool, key=lambda r: r["changePercent"])[:3],
+                "active": sorted(pool, key=lambda r: r["turnover"], reverse=True)[:3],
+            }
+        return {
+            "market": market,
+            "page": page,
+            "pageSize": pageSize,
+            "total": len(rows),
+            "totalsByMarket": {
+                m: max(totals_tape[m], local_page["totalsByMarket"].get(m, 0))
+                for m in MARKETS
+            },
+            "items": rows[start_i : start_i + pageSize],
+            "highlights": hl,
+        }
+
     @api.post("/{replay_id}/symbols")
     async def expand(replay_id: str, req: Expand, user: UserID):
         # Never hold the account write transaction while querying external feeds.
@@ -499,7 +649,16 @@ def routes(feed):
             initial = normalize(json.loads(original.state))
         target_market = req.market
         if req.query.strip():
-            candidates = [q["symbol"] for q in await feed.search(req.query, target_market)][:6]
+            local_hits = await histstore.cross_section(
+                target_market,
+                initial["clock"][:10],
+                query=req.query.strip(),
+                page=1,
+                page_size=12,
+            )
+            candidates = [q["symbol"] for q in local_hits["items"]]
+            if not candidates:
+                candidates = [q["symbol"] for q in await feed.search(req.query, target_market)][:6]
         elif req.page is not None:
             if target_market == "ALL":
                 pages = await asyncio.gather(
@@ -561,6 +720,7 @@ def routes(feed):
                     cash={m: D(0) for m in MARKETS},
                     capital={m: D(0) for m in MARKETS},
                     events=[], pending=[], cancelled=[], curve={},
+                    marketCurve={m: {} for m in MARKETS},
                 )
                 for pos in state["positions"].values():
                     pos.update(qty=0, cost=0, bought=0, day="")
