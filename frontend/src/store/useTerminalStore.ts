@@ -733,14 +733,17 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     lastAccountCheck = Date.now();
     const client = getDataClient();
     try {
-      const [portfolio, positions, orders, trades, cashFlows, equityCurve] = await Promise.all([
-        client.getPortfolioSummary(),
-        client.getPositions(),
+      const [overview, orders, trades, cashFlows] = await Promise.all([
+        client.getEquityCurve(get().equityRange, get().activeMarket, true),
         client.getOrders(),
         client.getTrades(),
         client.getCashFlows(),
-        client.getEquityCurve(get().equityRange, get().activeMarket),
       ]);
+      if (version !== session || request !== accountRequest) return;
+      // The mock engine and older servers return only the curve.
+      const [portfolio, positions, equityCurve] = Array.isArray(overview)
+        ? await Promise.all([client.getPortfolioSummary(), client.getPositions(), overview])
+        : [overview.portfolio, overview.positions, overview.equityCurve] as const;
       if (version !== session || request !== accountRequest) return;
       set({ portfolio, positions, orders, trades, cashFlows,
         ...(curve === curveRequest ? { equityCurve } : {}) });

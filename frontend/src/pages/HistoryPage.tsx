@@ -5,6 +5,7 @@ import { LiveApiClient } from '../services/liveClient';
 import { useTerminalStore } from '../store/useTerminalStore';
 import { HistoricalTerminal } from '../store/terminalView';
 import { historicalCatalog, ledger, quotesFor, type Game, type Save } from '../store/replayView';
+import { mergeReplay, type ReplayUpdate } from '../store/replayDelta';
 import type { EquityRange, KlineBar, KlineInterval, MarketType, StockQuote } from '../types/domain';
 import { MARKET_META } from '../utils/finance';
 import './history.css';
@@ -510,7 +511,10 @@ function Session({
       setBusy(true);
       setError('');
       try {
-        const next = await api().replay<Game>(initial.id, { ...action, version: current.current.version });
+        const base = current.current;
+        const update = await api().replay<ReplayUpdate>(initial.id, { ...action, version: base.version }, base.clock);
+        // The POST may already be committed. Recover with a read, never by retrying it.
+        const next = mergeReplay(current.current, update) ?? await api().replay<Game>(initial.id);
         accept(next);
         return next;
       } catch (e) {

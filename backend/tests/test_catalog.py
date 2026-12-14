@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from time import monotonic
 from unittest.mock import AsyncMock
 
 from app.market import Market
@@ -11,6 +12,68 @@ class Catalog(unittest.TestCase):
         self.feed = Market.__new__(Market)
         self.feed.memo = {}
         self.feed.cache = {}
+
+    def test_concurrent_cache_misses_and_recovery(self):
+        async def run():
+            gate = asyncio.Event()
+            fetch = AsyncMock(side_effect=gate.wait)
+
+            def request():
+                return asyncio.create_task(self.feed.cached("page", 30, fetch))
+
+            producer, cancelled, other = request(), request(), request()
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await cancelled
+            gate.set()
+            self.assertEqual(await asyncio.gather(producer, other, request()), [True] * 3)
+            fetch.assert_awaited_once()
+
+            self.feed.memo["page"] = (0, "stale")
+            gate.clear()
+            producer, other = request(), request()
+            await asyncio.sleep(0)
+            producer.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await producer
+            gate.set()
+            self.assertTrue(await other)
+            self.assertEqual(fetch.await_count, 3)
+
+            async def fail():
+                await asyncio.sleep(0)
+                raise TimeoutError
+
+            self.feed.memo.clear()
+            fetch = AsyncMock(side_effect=fail)
+            errors = await asyncio.gather(request(), request(), return_exceptions=True)
+            self.assertTrue(all(isinstance(exc, TimeoutError) for exc in errors))
+            fetch.assert_awaited_once()
+            self.assertNotIn("page", self.feed.memo)
+            fetch = AsyncMock(return_value=None)
+            self.assertIsNone(await request())
+            self.assertIsNone(await request())
+            fetch.assert_awaited_once()
+
+        asyncio.run(asyncio.wait_for(run(), 3))
+
+    def test_only_fresh_batches_bypass_busy_lock(self):
+        async def run():
+            self.feed.lock = asyncio.Lock()
+            quote = {"price": 100}
+            self.feed.cache["A"] = (monotonic() + 10, quote, {})
+            self.feed.cache["B"] = (0, {}, {})
+            async with self.feed.lock:
+                result = await asyncio.wait_for(self.feed.batch(["A", "A"]), 1)
+                self.assertEqual(result, {"A": quote})
+                pending = asyncio.create_task(self.feed.batch(["A", "B"]))
+                await asyncio.sleep(0)
+                self.assertFalse(pending.done())
+                self.feed.cache["B"] = (monotonic() + 10, quote, {})
+            self.assertEqual(await pending, {"A": quote, "B": quote})
+
+        asyncio.run(run())
 
     def test_complete_global_order(self):
         counts = {"CN": 5582, "US": 18522, "HK": 2472}

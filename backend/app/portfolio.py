@@ -106,9 +106,11 @@ async def valuation(db, user, feed, *, snapshot=False, prefetched=None):
         row.value = equity
         if BENCH in quotes:
             row.benchmark = quotes[BENCH]["price"]
+        snapshots = await db.scalars(select(MarketSnapshot).filter_by(user_id=user, date=today))
+        by_market = {s.market: s for s in snapshots}
         for m, acc in accounts.items():
             local_equity = money(acc["available"] + acc["frozen"] + acc["marketValue"])
-            m_row = await owned(db, MarketSnapshot, user, market=m, date=today)
+            m_row = by_market.get(m)
             if not m_row:
                 m_row = MarketSnapshot(user_id=user, market=m, date=today, value=local_equity)
                 db.add(m_row)
@@ -133,8 +135,8 @@ async def valuation(db, user, feed, *, snapshot=False, prefetched=None):
     return summary, items
 
 
-async def curve(db, user, feed, span, market="ALL", *, prefetched=None):
-    summary, _ = await valuation(db, user, feed, snapshot=True, prefetched=prefetched)
+async def curve(db, user, feed, span, market="ALL", *, prefetched=None, overview=False):
+    summary, positions = await valuation(db, user, feed, snapshot=True, prefetched=prefetched)
     if market in CURRENCY:
         cur = CURRENCY[market]
         stmt = (
@@ -187,7 +189,7 @@ async def curve(db, user, feed, span, market="ALL", *, prefetched=None):
         while pending and pending[-1][0] > point.date:
             capital -= pending.pop()[1]
         bases[point.date] = money(capital)
-    return [
+    points = [
         {
             "date": s.date,
             "portfolioValue": s.value,
@@ -198,3 +200,6 @@ async def curve(db, user, feed, span, market="ALL", *, prefetched=None):
         }
         for s in snapshots
     ]
+    if overview:
+        return {"portfolio": summary, "positions": positions, "equityCurve": points}
+    return points

@@ -207,14 +207,39 @@ class Market:
             raise unavailable() from exc
 
     async def cached(self, key, ttl, fetch):
-        entry = self.memo.get(key)
-        if entry and entry[0] > monotonic():
-            return entry[1]
-        value = await fetch()
-        if len(self.memo) >= 2048:
+        # A pending slot shares the existing cache budget. Waiters never own
+        # the upstream call, so cancelling a waiter cannot cancel the producer.
+        while (entry := self.memo.get(key)) is not None:
+            expires, value = entry
+            if expires is None:
+                # Share a failure as well as a result. Retrying once per waiter
+                # would turn a single upstream timeout into a chain of timeouts.
+                result = await asyncio.shield(value)
+                if result is not None:
+                    return result[0]
+            elif expires > monotonic():
+                return value
+            else:
+                break
+        if key not in self.memo and len(self.memo) >= 2048:
             self.memo.pop(next(iter(self.memo)))
-        self.memo[key] = monotonic() + ttl, value
-        return value
+        ready = asyncio.get_running_loop().create_future()
+        slot = self.memo[key] = (None, ready)
+        try:
+            value = await fetch()
+            if self.memo.get(key) is slot:
+                self.memo[key] = monotonic() + ttl, value
+            ready.set_result((value,))
+            return value
+        except Exception as exc:
+            ready.set_exception(exc)
+            ready.exception()  # There may be no waiters to retrieve the error.
+            raise
+        finally:
+            if self.memo.get(key) is slot:
+                del self.memo[key]
+            if not ready.done():
+                ready.set_result(None)  # Producer cancelled. A waiter can take over.
 
     async def dictionary(self, query):
         async def fetch():
@@ -391,6 +416,12 @@ class Market:
 
     async def batch(self, symbols, *, partial=False):
         symbols = list(dict.fromkeys(symbols))
+        # A different batch may be waiting on the network. A complete, fresh
+        # hit needs no lock since the lookup and return contain no await.
+        if self.lock.locked():
+            at = monotonic()
+            if all(self.cache.get(s, (0,))[0] > at for s in symbols):
+                return {s: self.cache[s][1] for s in symbols}
         async with self.lock:
             needed = [s for s in symbols if self.cache.get(s, (0,))[0] <= monotonic()]
             for start in range(0, len(needed), 60):

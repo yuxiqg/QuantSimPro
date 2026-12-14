@@ -27,6 +27,12 @@ import type {
 import { LiveApiClient } from './liveClient';
 import { MockEngineClient } from './mockEngine';
 
+export type AccountOverview = {
+  portfolio: PortfolioSummary;
+  positions: PositionItem[];
+  equityCurve: EquityPoint[];
+};
+
 export interface IDataClient {
   readonly mode: DataMode;
 
@@ -72,6 +78,7 @@ export interface IDataClient {
   getPortfolioSummary(): Promise<PortfolioSummary>;
   getPositions(): Promise<PositionItem[]>;
   getEquityCurve(range: EquityRange, market?: MarketType | 'ALL'): Promise<EquityPoint[]>;
+  getEquityCurve(range: EquityRange, market: MarketType | 'ALL', overview: true): Promise<EquityPoint[] | AccountOverview>;
   getWatchlist(): Promise<string[]>;
   addWatchlist(symbol: string): Promise<string[]>;
   removeWatchlist(symbol: string): Promise<string[]>;

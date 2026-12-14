@@ -3,11 +3,10 @@ import {
   CrosshairMode,
   type IChartApi,
   type ISeriesApi,
-  type LineData,
-  type UTCTimestamp,
   createChart,
 } from 'lightweight-charts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { drawBars, type ChartFrame } from './chartSeries';
 import { useTerminalStore } from '../store/terminalView';
 import type { KlineBar, KlineInterval, StockQuote } from '../types/domain';
 import { formatCompactVolume, formatPrice } from '../utils/finance';
@@ -20,22 +19,6 @@ const INTERVALS: Array<{ id: KlineInterval; label: string }> = [
   { id: '1d', label: '日K' },
   { id: '1w', label: '周K' },
 ];
-
-function computeMA(bars: KlineBar[], period: number): LineData[] {
-  const result: LineData[] = [];
-  let sum = 0;
-  for (let i = 0; i < bars.length; i++) {
-    sum += bars[i].close;
-    if (i >= period) sum -= bars[i - period].close;
-    if (i >= period - 1) {
-      result.push({
-        time: bars[i].time as UTCTimestamp,
-        value: Number((sum / period).toFixed(2)),
-      });
-    }
-  }
-  return result;
-}
 
 export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' | 'market'> }) {
   const { klineInterval, setKlineInterval, klineBars, klineLoading, theme, colorScheme, historyMode } =
@@ -53,6 +36,7 @@ export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' |
   const ma5Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ma10Ref = useRef<ISeriesApi<'Line'> | null>(null);
   const ma20Ref = useRef<ISeriesApi<'Line'> | null>(null);
+  const frameRef = useRef<ChartFrame | null>(null);
   const viewportKeyRef = useRef<string>('');
 
   const upColor = colorScheme === 'cn' ? '#f04458' : '#00c48c';
@@ -160,92 +144,42 @@ export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' |
     });
     ro.observe(el);
 
+    const onCrosshair = ({ time, logical }: { time?: unknown; logical?: number }) => {
+      // Price and volume cover every timestamp. The MA lines add no extra times.
+      const bars = frameRef.current?.bars;
+      const bar = logical === undefined ? undefined : bars?.[logical];
+      if (bar && bar.time === time) setHoveredBar(bar);
+      else setHoveredBar(typeof time === 'number' && bars ? bars.find((b) => b.time === time) ?? null : null);
+    };
+    chart.subscribeCrosshairMove(onCrosshair);
+
     return () => {
+      frameRef.current = null;
+      chart.unsubscribeCrosshairMove(onCrosshair);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
     };
   }, [theme, colorScheme, chartStyle, upColor, downColor, historyMode, klineInterval]);
 
-  const barsByTime = useMemo(() => {
-    const map = new Map<number, KlineBar>();
-    for (const b of klineBars) map.set(b.time, b);
-    return map;
-  }, [klineBars]);
-
   useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-    if (klineBars.length === 0) {
-      candleSeriesRef.current?.setData([]);
-      areaSeriesRef.current?.setData([]);
-      volSeriesRef.current?.setData([]);
-      ma5Ref.current?.setData([]);
-      ma10Ref.current?.setData([]);
-      ma20Ref.current?.setData([]);
-      return;
-    }
-
-    if (candleSeriesRef.current) {
-      candleSeriesRef.current.setData(
-        klineBars.map((b) => ({
-          time: b.time as UTCTimestamp,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        }))
-      );
-    }
-
-    if (areaSeriesRef.current) {
-      areaSeriesRef.current.setData(
-        klineBars.map((b) => ({
-          time: b.time as UTCTimestamp,
-          value: b.close,
-        }))
-      );
-    }
-
-    if (volSeriesRef.current) {
-      volSeriesRef.current.setData(
-        klineBars.map((b) => ({
-          time: b.time as UTCTimestamp,
-          value: b.volume,
-          color: b.close >= b.open ? upVolColor : downVolColor,
-        }))
-      );
-    }
-
-    if (showMA && chartStyle === 'candle') {
-      ma5Ref.current?.setData(computeMA(klineBars, 5));
-      ma10Ref.current?.setData(computeMA(klineBars, 10));
-      ma20Ref.current?.setData(computeMA(klineBars, 20));
-    } else {
-      ma5Ref.current?.setData([]);
-      ma10Ref.current?.setData([]);
-      ma20Ref.current?.setData([]);
-    }
-
-    const onCrosshair = (param: { time?: unknown }) => {
-      if (typeof param.time === 'number') {
-        setHoveredBar(barsByTime.get(param.time) ?? null);
-      } else {
-        setHoveredBar(null);
-      }
-    };
-    chart.subscribeCrosshairMove(onCrosshair);
-    return () => {
-      chart.unsubscribeCrosshairMove(onCrosshair);
-    };
-  }, [klineBars, showMA, chartStyle, upVolColor, downVolColor, barsByTime]);
+    const volume = volSeriesRef.current;
+    const [ma5, ma10, ma20] = [ma5Ref.current, ma10Ref.current, ma20Ref.current];
+    if (!chartRef.current || !volume || !ma5 || !ma10 || !ma20) return;
+    const next = { symbol: quote.symbol, bars: klineBars, ma: showMA && chartStyle === 'candle' };
+    const previous = frameRef.current;
+    frameRef.current = next;
+    drawBars({
+      candle: candleSeriesRef.current, area: areaSeriesRef.current, volume, averages: [ma5, ma10, ma20],
+    }, previous, next, upVolColor, downVolColor);
+  }, [quote.symbol, klineBars, showMA, chartStyle, upVolColor, downVolColor, theme, historyMode, klineInterval]);
 
   // Set readable default window (~130 recent bars) once bars load for a new symbol/interval/style,
   // while keeping all earlier historical bars scrollable and zoomable to the left.
   useEffect(() => {
     setHoveredBar(null);
     viewportKeyRef.current = '';
-  }, [quote.symbol, klineInterval, chartStyle]);
+  }, [quote.symbol, klineInterval, chartStyle, theme, colorScheme, historyMode]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -262,7 +196,7 @@ export function CandlestickChart({ quote }: { quote: Pick<StockQuote, 'symbol' |
     } else {
       chart.timeScale().fitContent();
     }
-  }, [quote.symbol, klineInterval, chartStyle, historyMode, klineBars.length]);
+  }, [quote.symbol, klineInterval, chartStyle, historyMode, klineBars.length, theme, colorScheme]);
 
   const activeBar = hoveredBar || (klineBars.length > 0 ? klineBars[klineBars.length - 1] : null);
   const isHistory = Boolean(historyMode);

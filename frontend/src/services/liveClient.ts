@@ -23,7 +23,7 @@ import type {
   UserProfile,
   WsInboundEvent,
 } from '../types/domain';
-import type { IDataClient } from './dataClient';
+import type { AccountOverview, IDataClient } from './dataClient';
 
 const TOKEN_KEY = 'quantsim_access_token';
 
@@ -150,8 +150,9 @@ export class LiveApiClient implements IDataClient {
     await this.request('/api/v1/portfolio/deposit', { method: 'POST', body: JSON.stringify({ market, amount }) });
   }
 
-  replay<T>(id = '', body?: object): Promise<T> {
-    return this.request('/api/v1/replays' + (id ? '/' + encodeURIComponent(id) : ''),
+  replay<T>(id = '', body?: object, deltaFrom?: string): Promise<T> {
+    const suffix = deltaFrom ? '?deltaFrom=' + encodeURIComponent(deltaFrom) : '';
+    return this.request('/api/v1/replays' + (id ? '/' + encodeURIComponent(id) : '') + suffix,
       body ? { method: 'POST', body: JSON.stringify(body) } : {});
   }
 
@@ -305,10 +306,13 @@ export class LiveApiClient implements IDataClient {
     return this.request<PositionItem[]>('/api/v1/portfolio/positions');
   }
 
-  async getEquityCurve(range: EquityRange, market?: MarketType | 'ALL'): Promise<EquityPoint[]> {
+  getEquityCurve(range: EquityRange, market?: MarketType | 'ALL'): Promise<EquityPoint[]>;
+  getEquityCurve(range: EquityRange, market: MarketType | 'ALL', overview: true): Promise<EquityPoint[] | AccountOverview>;
+  async getEquityCurve(range: EquityRange, market?: MarketType | 'ALL', overview = false) {
     const qs = new URLSearchParams({ range });
     if (market) qs.set('market', market);
-    return this.request<EquityPoint[]>(`/api/v1/portfolio/equity-curve?${qs.toString()}`);
+    if (overview) qs.set('overview', 'true');
+    return this.request<EquityPoint[] | AccountOverview>(`/api/v1/portfolio/equity-curve?${qs.toString()}`);
   }
 
   async getWatchlist(): Promise<string[]> {

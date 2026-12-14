@@ -184,6 +184,12 @@ class EquityPoint(Model):
     benchmark_return_pct: float
 
 
+class AccountOverview(Model):
+    portfolio: Summary
+    positions: list[PositionItem]
+    equity_curve: list[EquityPoint]
+
+
 class Watchlist(Model):
     symbols: list[str]
 

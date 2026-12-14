@@ -2,7 +2,7 @@
 
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
@@ -10,6 +10,7 @@ from app.auth import Capital, Ticket
 from app.core import D, Problem
 from app.db import Base, Cash, Position, User, engine, transaction
 from app.portfolio import valuation
+from app.hub import Hub
 from app.trading import available, cancel, fee, initialize, match, owned, place
 
 
@@ -63,6 +64,30 @@ class Settlement(unittest.IsolatedAsyncioTestCase):
         )
         async with transaction(True) as db:
             return await place(db, self.user.id, req, q)
+
+    async def test_poll_skips_unmatched_and_rechecks_cancellation(self):
+        first = await self.submit(self.us, "BUY", 10, D("120"))
+        second = await self.submit(self.us, "BUY", 10, D("119"))
+        feed = AsyncMock()
+        hub = Hub(feed)
+        feed.batch.return_value = {"NVDA.US": self.us}
+        with patch("app.hub.match", wraps=match) as calls:
+            await hub.tick()
+            calls.assert_not_awaited()
+
+        async def cancel_during_fetch(*args, **kwargs):
+            async with transaction(True, self.user.id) as db:
+                await cancel(db, self.user.id, first["id"])
+            return {"NVDA.US": {**self.us, "price": D("119")}}
+
+        feed.batch.side_effect = cancel_during_fetch
+        with patch.object(hub, "filled") as filled:
+            await hub.tick()
+            filled.assert_called_once()
+            self.assertEqual(filled.call_args.args[1]["orderId"], second["id"])
+        async with transaction() as db:
+            self.assertEqual((await owned(db, Position, self.user.id, symbol="NVDA.US")).quantity, 10)
+            self.assertEqual((await owned(db, Cash, self.user.id, market="US")).frozen, D(0))
 
     async def test_price_improvement_and_duplicate_poll(self):
         record = await self.submit(self.us, "BUY", 10, D("120"))

@@ -6,7 +6,12 @@ const { buildSync } = require('esbuild');
 function setup() {
   const built = buildSync({
     stdin: {
-      contents: "export { useTerminalStore } from './src/store/useTerminalStore'; export { getDataClient } from './src/services/dataClient';",
+      contents: `
+        export { useTerminalStore } from './src/store/useTerminalStore';
+        export { getDataClient } from './src/services/dataClient';
+        export { mergeReplay } from './src/store/replayDelta';
+        export { drawBars } from './src/components/chartSeries';
+      `,
       resolveDir: process.cwd(),
     },
     platform: 'node', bundle: true, write: false, format: 'cjs',
@@ -27,8 +32,99 @@ function setup() {
   const storage = { getItem() { return null; }, removeItem() {} };
   new Function('module', 'exports', 'require', 'window', 'localStorage', 'WebSocket',
     built.outputFiles[0].text)(mod, mod.exports, require, win, storage, Socket);
-  return { state: mod.exports.useTerminalStore.getState, client: mod.exports.getDataClient(), sockets };
+  return { state: mod.exports.useTerminalStore.getState, client: mod.exports.getDataClient(), sockets,
+    mergeReplay: mod.exports.mergeReplay, drawBars: mod.exports.drawBars };
 }
+
+test('chart updates match full redraws for appends, revisions, rolling windows and switches', () => {
+  const { drawBars } = setup();
+  function series(area) {
+    const line = () => ({
+      data: [], sets: 0, updates: 0,
+      setData(data) { this.sets++; this.data = data; },
+      update(point) {
+        this.updates++;
+        if (this.data.at(-1)?.time === point.time) this.data.pop();
+        this.data.push(point);
+      },
+    });
+    return { candle: area ? null : line(), area: area ? line() : null, volume: line(),
+      averages: [line(), line(), line()] };
+  }
+  const all = Array.from({ length: 1501 }, (_, time) => ({
+    time, open: 3, high: 7, low: 1, close: 2.005 + time % 5, volume: time * 11,
+  }));
+  for (const area of [false, true]) {
+    const actual = series(area);
+    let previous = null;
+    const data = s => [s.candle ?? s.area, s.volume, ...s.averages].map(l => l.data);
+    function check(bars, symbol = 'A', ma = !area) {
+      const next = { bars, symbol, ma };
+      const expected = series(area);
+      drawBars(expected, null, next, 'up', 'down');
+      drawBars(actual, previous, next, 'up', 'down');
+      assert.deepEqual(data(actual), data(expected));
+      // Independent P2 rounding reference, including half-cent boundaries.
+      if (ma) [5, 10, 20].forEach((period, j) => {
+        let sum = 0;
+        const values = [];
+        bars.forEach((bar, i) => {
+          sum += bar.close;
+          if (i >= period) sum -= bars[i - period].close;
+          if (i >= period - 1) values.push(Number((sum / period).toFixed(2)));
+        });
+        assert.deepEqual(actual.averages[j].data.map(p => p.value), values);
+      });
+      previous = next;
+    }
+    for (let i = 1; i <= 25; i++) check(all.slice(0, i));
+    check(all.slice(0, 25).map(x => ({ ...x })));
+    check([...all.slice(0, 24), { ...all[24], close: 2 }]);
+    assert.equal(actual.volume.updates, 25);
+    assert.equal(actual.volume.sets, 1);
+    check([{ ...all[0], high: 20 }, ...all.slice(1, 25)]);
+    check(all.slice(0, 1500));
+    check(all.slice(1));
+    check(all.slice(1), 'B');
+    check(all.slice(1), 'B', false);
+    check(all.map((b, i) => ({ ...b, close: [0, 1.005, 2.675, 0.0049999999, 10.125, 999.99][i % 6] })));
+    check([]);
+  }
+});
+
+test('replay deltas preserve bars, daily marks and log ordering, or request a full read', () => {
+  const { mergeReplay } = setup();
+  const day = '2024-01-02';
+  const bars = Array.from({ length: 1500 }, (_, time) => ({ time }));
+  const mark = { [day]: [100, 100] };
+  const base = { id: 'r', version: 3, interval: '1m', clock: day + ' 09:30',
+    symbols: ['A', 'B'], stocks: [{ symbol: 'A', bars }, { symbol: 'B', bars: [] }],
+    events: [1], cancelled: [2], curve: { '2024-01-01': [90, 100], [day]: [99, 100] } };
+  const update = { ...base, version: 4, clock: day + ' 09:31',
+    deltaFrom: { version: 3, clock: base.clock, events: 1, cancelled: 1 },
+    stocks: [{ symbol: 'A', bars: [{ time: 1500 }] }, { symbol: 'B', bars: [] }],
+    events: [3], cancelled: [4], curve: mark, marketCurve: { CN: mark, HK: mark, US: mark } };
+  const next = mergeReplay(base, update);
+  assert.equal(next.stocks[0].bars.length, 1500);
+  assert.equal(next.stocks[0].bars[0].time, 1);
+  assert.equal(next.stocks[0].bars.at(-1).time, 1500);
+  assert.equal(next.stocks[1].bars, base.stocks[1].bars);
+  assert.equal(base.stocks[0].bars[0].time, 0);
+  assert.deepEqual(next.events, [3, 1]);
+  assert.deepEqual(next.cancelled, [2, 4]);
+  assert.deepEqual(next.curve, { '2024-01-01': [90, 100], ...mark });
+  assert.equal(mergeReplay(next, update), null);
+  assert.equal(mergeReplay(base, { ...update, id: 'other' }), null);
+  assert.equal(mergeReplay(base, { ...update, symbols: ['A', 'B', 'C'] }), null);
+  assert.equal(mergeReplay(base, { ...update, curve: {} }), null);
+  for (const key of ['curve', 'marketCurve', 'stocks', 'symbols', 'events', 'cancelled', 'clock']) {
+    assert.equal(mergeReplay(base, { ...update, [key]: null }), null);
+  }
+  for (const invalid of [null, { symbol: 'A' }, { symbol: 'A', bars: [null] }]) {
+    assert.equal(mergeReplay(base, { ...update, stocks: [invalid, update.stocks[1]] }), null);
+  }
+  assert.equal(mergeReplay(base, next), next);
+});
 
 test('live quotes, session isolation, out-of-order responses and subscriptions', async () => {
   const { state, client, sockets } = setup();
@@ -93,6 +189,13 @@ test('live quotes, session isolation, out-of-order responses and subscriptions',
   await stale;
   assert.equal(state().portfolio.owner, 'B');
   assert.deepEqual(state().positions, []);
+  client.getEquityCurve = async (_range, _market, overview) => {
+    assert.equal(overview, true);
+    return { portfolio: portfolio('combined'), positions: [], equityCurve: [] };
+  };
+  client.getPortfolioSummary = client.getPositions = async () => { throw new Error('duplicate valuation'); };
+  await state().refreshAccountData();
+  assert.equal(state().portfolio.owner, 'combined');
   for (let i = 0; i < 210; i++) await state().selectSymbol(String(601000 + i) + '.SH');
   state().reconnectStream();
   const current = sockets.at(-1);

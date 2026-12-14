@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import UTC, date, datetime, timedelta
-from typing import Iterable
+from datetime import UTC, date, datetime, time, timedelta
+from operator import attrgetter
+from typing import Iterable, NamedTuple
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from .core import CURRENCY, DATA, now
+from .core import CURRENCY, DATA, NY, SH, hours, now
 
 DEFAULT_LOT = {"CN": 100, "US": 1, "HK": 100}
+_REGULAR_CLOSE = {"CN": time(15), "US": time(16), "HK": time(16)}
 
 
 def _resolve_history_url() -> str:
@@ -272,6 +274,107 @@ async def load_replay_series(symbol: str, start_date: date, *, warmup_bars: int 
     }
 
 
+def _daily_cutoff(market: str, at: datetime) -> tuple[date, time]:
+    """Latest usable daily date and local closing time at a Beijing replay clock."""
+    zone = NY if market == "US" else SH
+    local = at.astimezone(zone)
+    day = local.date()
+    regular = _REGULAR_CLOSE[market]
+    if local.time() >= regular:
+        return day, regular
+    # Only short sessions need the calendar before the regular close.
+    if market != "CN" and local.hour >= 12:
+        try:
+            session = hours(market, day.isoformat())
+        except ValueError:  # Old save outside the installed calendar range.
+            session = None
+        if session and at >= session[1]:
+            return day, session[1].astimezone(zone).time()
+    return day - timedelta(days=1), regular
+
+
+# Keep market and date together so both queries can seek (market, date, symbol).
+_WINDOWS = """
+    WITH windows(market, lo, hi) AS (
+        VALUES ('CN', :lo_CN, :hi_CN), ('US', :lo_US, :hi_US), ('HK', :lo_HK, :hi_HK)
+    )
+"""
+_QUOTE_COLUMNS = """
+    SELECT c.symbol, c.market, COALESCE(s.name, c.symbol),
+           COALESCE(s.lot, 100), COALESCE(s.sector, ''),
+           c.date, c.open, c.high, c.low, c.close, c.volume,
+           COALESCE((
+               SELECT p.close FROM hist_daily p
+               WHERE p.symbol = c.symbol AND p.market = c.market
+                 AND p.date >= {lower_bound} AND p.date < c.date
+               ORDER BY p.date DESC LIMIT 1
+           ), c.open)
+"""
+_SYMBOL_DETAILS = """
+    LEFT JOIN hist_symbols s ON s.symbol = c.symbol
+    ORDER BY c.symbol
+"""
+_QUOTE_ROWS = _QUOTE_COLUMNS.format(lower_bound="l.lo") + """
+    FROM latest l
+    JOIN hist_daily c ON c.symbol = l.symbol AND c.date = l.day
+""" + _SYMBOL_DETAILS
+
+# Scan only distinct symbols in the covering market/date index, then seek
+# backwards once per symbol. SQLite's unary + keeps market as a filter but
+# prevents a second market-wide index scan for each individual symbol.
+_SQLITE_SINGLE = text(_QUOTE_COLUMNS.format(lower_bound=":lo") + """
+    FROM (
+        SELECT DISTINCT symbol
+        FROM hist_daily
+        WHERE market = :market AND date BETWEEN :lo AND :hi
+    ) l
+    JOIN hist_daily c ON c.rowid = (
+        SELECT d.rowid FROM hist_daily d
+        WHERE d.symbol = l.symbol AND d.date BETWEEN :lo AND :hi AND +d.market = :market
+        ORDER BY d.date DESC LIMIT 1
+    )
+""" + _SYMBOL_DETAILS)
+
+# A single exchange has a constant lower bound. Keep that date out of the
+# GROUP BY sort keys while retaining the identical previous-close lookup.
+_LATEST_SINGLE = text("""
+    WITH latest AS (
+        SELECT symbol, MAX(date) AS day, :lo AS lo
+        FROM hist_daily
+        WHERE market = :market AND date BETWEEN :lo AND :hi
+        GROUP BY symbol
+    )
+""" + _QUOTE_ROWS)
+
+_LATEST_ALL = text(_WINDOWS + """
+    , latest AS (
+        SELECT d.symbol, MAX(d.date) AS day, w.lo
+        FROM windows w JOIN hist_daily d
+          ON d.market = w.market AND d.date BETWEEN w.lo AND w.hi
+        GROUP BY d.symbol, w.lo
+    )
+""" + _QUOTE_ROWS)
+
+
+_OTHER_TOTALS = text(_WINDOWS + """
+    SELECT w.market, (
+        SELECT COUNT(DISTINCT d.symbol) FROM hist_daily d
+        WHERE d.market = w.market AND d.date BETWEEN w.lo AND w.hi
+          AND d.symbol NOT IN :loaded
+    )
+    FROM windows w WHERE w.market <> :market
+""").bindparams(bindparam("loaded", expanding=True))
+
+
+class _RankedQuote(NamedTuple):
+    """Only ranking keys and the source row are needed until pagination."""
+    price: float
+    volume: int
+    turnover: float
+    changePercent: float
+    source: object
+
+
 async def cross_section(
     market: str,
     as_of_day: str,
@@ -282,57 +385,47 @@ async def cross_section(
     page: int = 1,
     page_size: int = 50,
     include_highlights: bool = False,
+    minute_at: datetime | None = None,
+    minute_quotes: dict[str, dict] | None = None,
 ) -> dict:
-    """Query all locally synced stocks of `market` trading on or shortly before `as_of_day`."""
+    """Rank the visible universe before paginating, including any minute overrides."""
     await ensure_schema()
     d = date.fromisoformat(as_of_day[:10])
-    floor_day = (d - timedelta(days=14)).isoformat()
-    markets = ("CN", "US", "HK") if market == "ALL" else (market,)
+    totals_by_market = dict.fromkeys(DEFAULT_LOT, 0)
+    params = {"market": market}
+    close_times = {}
+    for m in totals_by_market:
+        last = d
+        if minute_at:
+            last, close = _daily_cutoff(m, minute_at)
+            close_times[m, last.isoformat()] = close.isoformat()
+        params[f"hi_{m}"] = last.isoformat()
+        params[f"lo_{m}"] = (last - timedelta(days=14)).isoformat()
 
+    regular_times = {m: t.isoformat() for m, t in _REGULAR_CLOSE.items()}
+    overrides = minute_quotes or {}
     async with history_engine.connect() as conn:
-        totals_by_market = {"CN": 0, "US": 0, "HK": 0}
-        count_rows = (
-            await conn.execute(
-                text(
-                    """
-                    SELECT market, COUNT(DISTINCT symbol)
-                    FROM hist_daily
-                    WHERE date <= :day AND date >= :floor_day
-                    GROUP BY market
-                    """
-                ),
-                {"day": d.isoformat(), "floor_day": floor_day},
-            )
-        ).all()
-        for m, cnt in count_rows:
-            if m in totals_by_market:
-                totals_by_market[m] = int(cnt)
-
-        sql = """
-        WITH recent AS (
-            SELECT symbol, market, date, open, high, low, close, volume,
-                   ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn
-            FROM hist_daily
-            WHERE market IN ({placeholders}) AND date <= :day AND date >= :floor_day
-        ),
-        cur AS (SELECT * FROM recent WHERE rn = 1),
-        prev AS (SELECT symbol, close AS prev_close FROM recent WHERE rn = 2)
-        SELECT c.symbol, c.market, COALESCE(s.name, c.symbol) AS name,
-               COALESCE(s.lot, 100) AS lot, COALESCE(s.sector, '') AS sector,
-               c.date, c.open, c.high, c.low, c.close, c.volume,
-               COALESCE(p.prev_close, c.open) AS prev_close
-        FROM cur c
-        LEFT JOIN prev p ON p.symbol = c.symbol
-        LEFT JOIN hist_symbols s ON s.symbol = c.symbol
-        """.format(placeholders=",".join(f":m{i}" for i in range(len(markets))))
-        params = {f"m{i}": m for i, m in enumerate(markets)}
-        params["day"] = d.isoformat()
-        params["floor_day"] = floor_day
-        raw_rows = (await conn.execute(text(sql), params)).all()
+        # Selected markets are already counted during the scan below.
+        latest = _LATEST_ALL
+        if market != "ALL":
+            latest = _SQLITE_SINGLE if conn.dialect.name == "sqlite" else _LATEST_SINGLE
+            loaded = [sym for sym, q in overrides.items() if q["market"] != market]
+            counts = await conn.execute(_OTHER_TOTALS, {**params, "loaded": loaded})
+            totals_by_market.update(counts.all())
+            params.update(lo=params[f"lo_{market}"], hi=params[f"hi_{market}"])
+        # AsyncConnection.execute buffers the result. Consume it once instead
+        # of retaining a second list of Row objects alongside the quotes.
+        raw_rows = await conn.execute(latest, params)
 
     kw = query.strip().upper()
     quotes = []
-    for sym, mkt, name, lot, sector, bar_date, op, hi, lo, cl, vol, prev_c in raw_rows:
+    local_info = {}
+    for row in raw_rows:
+        sym, mkt, name, lot, sector, bar_date, op, hi, lo, cl, vol, prev_c = row
+        if sym in overrides:
+            local_info[sym] = (sector, bar_date, cl, prev_c)
+            continue
+        totals_by_market[mkt] += 1
         if kw and kw not in sym.upper() and kw not in str(name).upper() and kw not in str(sector).upper():
             continue
         prev_val = float(prev_c or op or cl)
@@ -340,50 +433,85 @@ async def cross_section(
         chg = price - prev_val
         chg_pct = (chg / prev_val * 100.0) if prev_val > 0 else 0.0
         volume = int(vol or 0)
-        turnover = price * volume
-        tradable = bar_date == d.isoformat() and volume > 0
-        quotes.append(
-            {
-                "symbol": sym,
-                "code": sym.split(".")[0],
-                "name": name,
-                "enName": "",
-                "market": mkt,
-                "currency": CURRENCY[mkt],
-                "sector": sector or "历史行情",
-                "price": price,
-                "prevClose": prev_val,
-                "open": float(op),
-                "high": float(hi),
-                "low": float(lo),
-                "change": round(chg, 4),
-                "changePercent": round(chg_pct, 2),
-                "volume": volume,
-                "turnover": round(turnover, 2),
-                "marketCap": 0.0,
-                "peRatio": 0.0,
-                "lotSize": int(lot or DEFAULT_LOT[mkt]),
-                "priceLimitPct": None,
-                "tPlus": 1 if mkt == "CN" else 0,
-                "status": "OPEN" if tradable else "CLOSED",
-                "sparkline": [prev_val, float(op), price],
-                "updatedAt": bar_date + ("T15:00:00" if mkt == "CN" else "T16:00:00"),
-            }
-        )
+        quotes.append(_RankedQuote(price, volume, round(price * volume, 2), round(chg_pct, 2), row))
 
-    reverse = order != "asc"
-    sort_field = sort if sort in {"turnover", "changePercent", "volume", "marketCap", "price"} else "changePercent"
-    quotes.sort(key=lambda item: item[sort_field], reverse=reverse)
+    for sym, quote in overrides.items():
+        mkt = quote["market"]
+        totals_by_market[mkt] += 1
+        if market != "ALL" and market != mkt:
+            continue
+        sector = quote["sector"]
+        prev = quote["prevClose"]
+        if sym in local_info:
+            local_sector, bar_date, close, previous = local_info[sym]
+            sector = local_sector or sector
+            if prev is None:
+                stamp = datetime.fromisoformat(quote["updatedAt"]).replace(tzinfo=SH)
+                trade_day = stamp.astimezone(NY if mkt == "US" else SH).date().isoformat()
+                if bar_date <= trade_day:
+                    prev = close if bar_date < trade_day else previous
+        if kw and not any(kw in field.upper() for field in (sym, quote["name"], sector)):
+            continue
+        prev = prev or quote["open"]
+        change = quote["price"] - prev
+        percent = round(change / prev * 100, 2) if prev > 0 else 0.0
+        merged = {**quote, "sector": sector, "prevClose": prev, "change": round(change, 4),
+                  "changePercent": percent}
+        quotes.append(_RankedQuote(quote["price"], quote["volume"], quote["turnover"], percent, merged))
+
+    def materialize(item):
+        if isinstance(item.source, dict):
+            return item.source
+        sym, mkt, name, lot, sector, bar_date, op, hi, lo, cl, vol, prev_c = item.source
+        prev_val = float(prev_c or op or cl)
+        price, volume = item.price, item.volume
+        chg = price - prev_val
+        tradable = minute_at is None and bar_date == as_of_day[:10] and volume > 0
+        return {
+            "symbol": sym,
+            "code": sym.split(".")[0],
+            "name": name,
+            "enName": "",
+            "market": mkt,
+            "currency": CURRENCY[mkt],
+            "sector": sector or "历史行情",
+            "price": price,
+            "prevClose": prev_val,
+            "open": float(op),
+            "high": float(hi),
+            "low": float(lo),
+            "change": round(chg, 4),
+            "changePercent": item.changePercent,
+            "volume": volume,
+            "turnover": item.turnover,
+            "marketCap": 0.0,
+            "peRatio": 0.0,
+            "lotSize": int(lot or DEFAULT_LOT[mkt]),
+            "priceLimitPct": None,
+            "tPlus": 1 if mkt == "CN" else 0,
+            "status": "OPEN" if tradable else "CLOSED",
+            "sparkline": [prev_val, float(op), price],
+            "updatedAt": bar_date + "T" + close_times.get((mkt, bar_date), regular_times[mkt]),
+        }
+
+    # Historical market caps are all zero. Keep source order, including ties.
+    if sort != "marketCap":
+        key = sort if sort in {"turnover", "changePercent", "volume", "price"} else "changePercent"
+        quotes.sort(key=attrgetter(key), reverse=order != "asc")
     start_idx = max(0, (page - 1) * page_size)
-    page_items = quotes[start_idx : start_idx + page_size]
+    page_items = [materialize(q) for q in quotes[start_idx : start_idx + page_size]]
 
     highlights = None
     if include_highlights and quotes:
-        active_pool = [q for q in quotes if q["volume"] > 0] or quotes
+        active = [q for q in quotes if q.volume > 0] or quotes
+
+        def leaders(key, reverse=True):
+            return [materialize(q) for q in sorted(active, key=attrgetter(key), reverse=reverse)[:3]]
+
         highlights = {
-            "gainers": sorted(active_pool, key=lambda q: q["changePercent"], reverse=True)[:3],
-            "losers": sorted(active_pool, key=lambda q: q["changePercent"])[:3],
-            "active": sorted(active_pool, key=lambda q: q["turnover"], reverse=True)[:3],
+            "gainers": leaders("changePercent"),
+            "losers": leaders("changePercent", False),
+            "active": leaders("turnover"),
         }
 
     return {

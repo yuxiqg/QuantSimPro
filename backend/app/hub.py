@@ -13,7 +13,7 @@ from .core import Problem, status
 from .db import Order, Position, User, transaction
 from .market import BENCH_BY_MARKET, INDICES, STOCK, region
 from .portfolio import valuation
-from .trading import match
+from .trading import match, price_matches
 
 log = logging.getLogger("uvicorn.error")
 
@@ -95,25 +95,27 @@ class Hub:
                 await task
 
     async def tick(self):
+        orders = Order.__table__.c
         async with transaction() as db:
-            pending = (
-                await db.execute(
-                    select(Order.id, Order.user_id, Order.symbol).filter_by(
-                        status="PENDING"
-                    )
-                )
-            ).all()
+            pending = (await db.execute(
+                select(orders.id, orders.user_id, orders.symbol, orders.order_type, orders.side, orders.price)
+                .where(orders.status == "PENDING")
+            )).all()
         active = set().union(*(p.symbols for p in self.peers))
         symbols = active | {r.symbol for r in pending}
         if self.peers:
             symbols.update(INDICES)
         quotes = await self.market.batch(symbols, partial=True)
-        for order_id, user, symbol in pending:
-            if symbol in quotes:
-                async with transaction(True, user) as db:
-                    event = await match(db, user, order_id, quotes[symbol])
-                if event:
-                    self.filled(user, event)
+        for order in pending:
+            quote = quotes.get(order.symbol)
+            # Only reject impossible prices here. match() rechecks ownership,
+            # cancellation, session and price under the original write lock.
+            if quote is None or not price_matches(order, quote):
+                continue
+            async with transaction(True, order.user_id) as db:
+                event = await match(db, order.user_id, order.id, quote)
+            if event:
+                self.filled(order.user_id, event)
         for p in tuple(self.peers):
             for symbol in p.symbols | INDICES.keys():
                 if q := quotes.get(symbol):

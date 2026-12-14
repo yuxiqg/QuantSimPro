@@ -84,6 +84,10 @@ async def initialize(db, user, capitals, reset=False):
 def executable(order, quote):
     if not AFTER_HOURS and status(order.market) != "OPEN":
         return False
+    return price_matches(order, quote)
+
+
+def price_matches(order, quote):
     if order.order_type == "MARKET":
         return True
     return (

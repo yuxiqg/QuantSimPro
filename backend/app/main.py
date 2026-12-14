@@ -325,11 +325,12 @@ async def positions(user: UserID):
         return rows
 
 
-@api.get("/portfolio/equity-curve", response_model=list[wire.EquityPoint])
+@api.get("/portfolio/equity-curve", response_model=list[wire.EquityPoint] | wire.AccountOverview)
 async def equity(
     user: UserID,
     range: Literal["7D", "1M", "3M", "ALL"] = "ALL",
     market: MarketFilter = "ALL",
+    overview: bool = False,
 ):
     async with transaction() as db:
         held = list(await db.scalars(select(Position.symbol).filter_by(user_id=user)))
@@ -337,7 +338,7 @@ async def equity(
     bench = await feed.batch(list(BENCH_BY_MARKET.values()), partial=True)
     prefetched.update(bench)
     async with transaction(True, user) as db:
-        return await curve(db, user, feed, range, market=market, prefetched=prefetched)
+        return await curve(db, user, feed, range, market=market, prefetched=prefetched, overview=overview)
 
 
 async def watch_symbols(db, user):
